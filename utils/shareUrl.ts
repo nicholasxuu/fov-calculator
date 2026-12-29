@@ -11,6 +11,9 @@ export type ShareConfig = {
   resolutionH?: number;
   minPpdMode?: boolean;
   minPpd?: number;
+  monitorHeightOffset?: number;
+  applyMonitorTilt?: boolean;
+  viewMode?: '3d' | '2d';
 };
 
 // Defaults used to skip fields when encoding a share URL (keeps it short).
@@ -28,6 +31,9 @@ const SHARE_DEFAULTS: Required<ShareConfig> = {
   resolutionH: 1080,
   minPpdMode: false,
   minPpd: 40,
+  monitorHeightOffset: 0,
+  applyMonitorTilt: true,
+  viewMode: '3d',
 };
 
 const finiteNumber = (raw: string | null): number | undefined => {
@@ -82,6 +88,15 @@ export const encodeShareParams = (config: Required<ShareConfig>): string => {
   if (config.minPpd !== SHARE_DEFAULTS.minPpd) {
     params.set('mpv', String(config.minPpd));
   }
+  if (config.monitorHeightOffset !== SHARE_DEFAULTS.monitorHeightOffset) {
+    params.set('h', String(config.monitorHeightOffset));
+  }
+  if (config.applyMonitorTilt !== SHARE_DEFAULTS.applyMonitorTilt) {
+    params.set('tilt', config.applyMonitorTilt ? '1' : '0');
+  }
+  if (config.viewMode !== SHARE_DEFAULTS.viewMode) {
+    params.set('v', config.viewMode);
+  }
 
   return params.toString();
 };
@@ -133,6 +148,15 @@ export const parseShareUrl = (raw: string): ShareConfig => {
 
   const mpv = finiteNumber(params.get('mpv'));
   if (mpv !== undefined) out.minPpd = mpv;
+
+  const h = finiteNumber(params.get('h'));
+  if (h !== undefined) out.monitorHeightOffset = h;
+
+  const tilt = flag(params.get('tilt'));
+  if (tilt !== undefined) out.applyMonitorTilt = tilt;
+
+  const v = params.get('v');
+  if (v === '2d' || v === '3d') out.viewMode = v;
 
   return out;
 };
