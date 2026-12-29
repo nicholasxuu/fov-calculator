@@ -36,6 +36,48 @@ const DEFAULT_DRIVER_HFOV = 110;
 const MIN_DRIVER_HFOV = 50;
 const MAX_DRIVER_HFOV = 155;
 
+const STORAGE_KEY_CAMERA = 'fov3d_cameraPreset';
+const STORAGE_KEY_CAR = 'fov3d_carType';
+const STORAGE_KEY_WHEELBASE = 'fov3d_wheelbaseId';
+
+function readStoredValue<T extends string>(
+  key: string,
+  fallback: T,
+  isValid: (v: string) => v is T,
+): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    // Support both raw strings and JSON-encoded strings
+    const parsed = raw.startsWith('"') ? JSON.parse(raw) : raw;
+    if (typeof parsed === 'string' && isValid(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors in restricted browsing contexts
+  }
+  return fallback;
+}
+
+function writeStoredValue(key: string, value: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+const isCameraPreset = (v: string): v is CameraPreset =>
+  v === 'orbit' || v === 'driver' || v === 'top' || v === 'side';
+
+const isCarType = (v: string): v is CarType =>
+  v === 'street' || v === 'gt3' || v === 'formula';
+
+const isWheelbaseId = (v: string): v is WheelbaseId =>
+  WHEELBASE_SPECS.some((w) => w.id === v);
+
 interface VrFovPreset {
   id: string;
   label: string;
@@ -70,9 +112,15 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement>(null);
 
-    const [cameraPreset, setCameraPreset] = useState<CameraPreset>('orbit');
-    const [carType, setCarType] = useState<CarType>('gt3');
-    const [wheelbaseId, setWheelbaseId] = useState<WheelbaseId>(DEFAULT_WHEELBASE_ID);
+    const [cameraPreset, setCameraPreset] = useState<CameraPreset>(() =>
+      readStoredValue(STORAGE_KEY_CAMERA, 'orbit', isCameraPreset),
+    );
+    const [carType, setCarType] = useState<CarType>(() =>
+      readStoredValue(STORAGE_KEY_CAR, 'gt3', isCarType),
+    );
+    const [wheelbaseId, setWheelbaseId] = useState<WheelbaseId>(() =>
+      readStoredValue(STORAGE_KEY_WHEELBASE, DEFAULT_WHEELBASE_ID, isWheelbaseId),
+    );
     const [wbMenuOpen, setWbMenuOpen] = useState<boolean>(false);
     const [showFovLines, setShowFovLines] = useState<boolean>(true);
     const [isPlaying, setIsPlaying] = useState<boolean>(true);
@@ -122,7 +170,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
       const distM = Math.max(paramsRef.current.distanceToScreen, 10) * 0.01;
       const { center, radius } = boundsRef.current;
-      const fitScale = Math.max(1, radius / 1.35);
+      const portraitZoom =
+        camera.aspect < 1 ? Math.min(1.42, 1.06 / Math.max(camera.aspect, 0.5)) : 1;
+      const fitScale = Math.max(1, radius / 1.35) * portraitZoom;
       const eyeH = roomCtrl.getEyeHeight();
 
       if (preset === 'driver') {
@@ -167,11 +217,11 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
           );
           controls.target.set(0, 0.66, -distM * 0.42);
         } else if (preset === 'top') {
-          const topHeight = Math.max(2.6, radius * 2.45);
+          const topHeight = Math.max(2.6, radius * 2.45) * portraitZoom;
           camera.position.set(0, topHeight, -distM * 0.35 + 0.05);
           controls.target.set(0, 0.55, -distM * 0.4);
         } else if (preset === 'side') {
-          const sideDist = Math.max(2.3, radius * 2.2);
+          const sideDist = Math.max(2.3, radius * 2.2) * portraitZoom;
           camera.position.set(sideDist, 0.78, center.z);
           controls.target.set(0, 0.66, center.z);
         }
@@ -260,7 +310,10 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       };
       renderer.domElement.addEventListener('wheel', handleWheel, { passive: false });
 
-      // Build initial monitors & apply initial camera preset
+      // Apply persisted car, rig posture, wheelbase, and monitors before the first frame
+      gameWorld.setCarType(carType);
+      roomCtrl.updateRigPosture(rigPosture);
+      roomCtrl.updateWheelbase(wheelbaseId);
       const initialBounds = roomCtrl.updateMonitors(paramsRef.current);
       boundsRef.current = {
         center: initialBounds.boundingCenter,
@@ -270,6 +323,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
       // Resize observer for responsive desktop/tablet/mobile split layouts
       let resizeRaf = 0;
+      let wasPortrait = width < height;
       const resizeObserver = new ResizeObserver((entries) => {
         if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
         resizeRaf = window.requestAnimationFrame(() => {
@@ -278,10 +332,16 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             const h = Math.max(1, Math.floor(entry.contentRect.height));
             renderer.setSize(w, h, false);
             camera.aspect = w / h;
+            const isPortrait = w < h;
             if (cameraPresetRef.current === 'driver') {
               camera.fov = hFovToVFov(driverHFovRef.current, camera.aspect);
+              camera.updateProjectionMatrix();
+            } else if (isPortrait !== wasPortrait) {
+              wasPortrait = isPortrait;
+              applyCameraPreset(cameraPresetRef.current);
+            } else {
+              camera.updateProjectionMatrix();
             }
-            camera.updateProjectionMatrix();
           }
         });
       });
@@ -369,8 +429,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       params.ppd,
     ]);
 
-    // Sync camera preset changes
+    // Sync camera preset changes & persist locally (not in URL)
     useEffect(() => {
+      writeStoredValue(STORAGE_KEY_CAMERA, cameraPreset);
       applyCameraPreset(cameraPreset);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cameraPreset]);
@@ -383,16 +444,18 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       camera.updateProjectionMatrix();
     }, [driverHFov, cameraPreset]);
 
-    // Sync car interior selection (Street / GT3 / Formula)
+    // Sync car interior selection (Rally / GT3 / Formula) & persist locally (not in URL)
     useEffect(() => {
+      writeStoredValue(STORAGE_KEY_CAR, carType);
       const gameWorld = gameWorldRef.current;
       if (!gameWorld) return;
       gameWorld.setCarType(carType);
       cubeNeedsRefreshRef.current = true;
     }, [carType]);
 
-    // Sync selected physical wheelbase model & adaptive wheel deck
+    // Sync selected physical wheelbase model & adaptive wheel deck & persist locally (not in URL)
     useEffect(() => {
+      writeStoredValue(STORAGE_KEY_WHEELBASE, wheelbaseId);
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
       roomCtrl.updateWheelbase(wheelbaseId);

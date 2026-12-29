@@ -366,9 +366,20 @@
   color: #ffffff;
 }
 
+/* Portrait mobile / narrow vertical viewport: switch to 3:4 portrait aspect ratio */
+@media (orientation: portrait) and (max-width: 959px) {
+  .wrapper {
+    aspect-ratio: 3 / 4;
+  }
+}
+
 @media (max-width: 640px) {
   .wrapper {
     width: 100%;
+  }
+
+  .topLeftStack {
+    max-width: calc(100% - 92px);
   }
 
   .pillBtn {
@@ -381,7 +392,7 @@
   }
 
   .vrFovPanel {
-    width: 230px;
+    width: 224px;
     padding: 6px 8px;
   }
 

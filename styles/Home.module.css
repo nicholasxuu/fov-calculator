@@ -114,6 +114,12 @@
   --fov3d-width: min(100%, calc((100dvh - 150px) * 4 / 3));
 }
 
+@media (orientation: portrait) and (max-width: 959px) {
+  .display3d {
+    --fov3d-width: min(100%, calc((100dvh - 150px) * 3 / 4));
+  }
+}
+
 @media (min-width: 960px) {
   .body3d {
     flex-wrap: nowrap;

@@ -920,7 +920,6 @@ const Home: NextPage = () => {
   const canvas = useRef<HTMLCanvasElement>(null)
   const fov3dRef = useRef<Fov3DCanvasHandle>(null)
   const previewContainerRef = useRef<HTMLDivElement>(null)
-  const [viewMode, setViewMode] = useStickyState("3d", "viewMode");
 
   const { t } = useTranslation();
 
@@ -990,6 +989,7 @@ const Home: NextPage = () => {
     return cfg;
   }, []);
 
+  const [viewMode, setViewMode] = useStickyState("3d", "viewMode", urlConfig.viewMode);
   const [language, setLanguage] = useStickyState(detectBrowserLanguage(), "language", urlConfig.language);
 
   const [distanceToScreen, setDistanceToScreen] = useStickyState(70, "distanceToScreen", urlConfig.distanceToScreen);
@@ -1180,31 +1180,37 @@ const Home: NextPage = () => {
     i18n.changeLanguage(language)
   }, [language]);
 
+  const normalizedViewMode: '3d' | '2d' = viewMode === '2d' ? '2d' : '3d';
+
+  const getShareConfig = () => ({
+    distanceToScreen,
+    screenSize,
+    aspectRatioA,
+    aspectRatioB,
+    curvature,
+    isTripleMonitor,
+    tripleMonitorAngle,
+    gt7Mode,
+    language,
+    resolutionW,
+    resolutionH,
+    minPpdMode,
+    minPpd,
+    monitorHeightOffset,
+    applyMonitorTilt,
+    viewMode: normalizedViewMode,
+  });
+
   // Keep the URL query string in sync with the current config so the address
   // bar is always a shareable link. Uses replaceState (no history entries).
   // Debounced 200ms — browsers throttle replaceState, and calling it every
   // slider tick noticeably stutters the drag interaction.
   useEffect(() => {
     const timer = setTimeout(() => {
-      syncQueryToConfig({
-        distanceToScreen,
-        screenSize,
-        aspectRatioA,
-        aspectRatioB,
-        curvature,
-        isTripleMonitor,
-        tripleMonitorAngle,
-        gt7Mode,
-        language,
-        resolutionW,
-        resolutionH,
-        minPpdMode,
-        minPpd,
-        monitorHeightOffset,
-        applyMonitorTilt,
-      });
+      syncQueryToConfig(getShareConfig());
     }, 200);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     distanceToScreen,
     screenSize,
@@ -1221,6 +1227,7 @@ const Home: NextPage = () => {
     minPpd,
     monitorHeightOffset,
     applyMonitorTilt,
+    normalizedViewMode,
   ]);
 
   useEffect(() => {
@@ -1633,6 +1640,7 @@ const Home: NextPage = () => {
   }
 
   const handleShare = async () => {
+    syncQueryToConfig(getShareConfig());
     const url = window.location.href;
     try {
       await navigator.clipboard.writeText(url);
