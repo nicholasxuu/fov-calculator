@@ -1,13 +1,18 @@
 .container {
   padding: 0 0;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .main {
+  box-sizing: border-box;
 }
 
 .header {
+  box-sizing: border-box;
   display: flex;
-  padding: 1rem;
+  padding: 0.75rem 1rem;
   border-bottom: 1px solid #eaeaea;
   align-items: center;
   gap: 1rem;
@@ -78,16 +83,19 @@
 }
 
 .body {
+  box-sizing: border-box;
   display: flex;
-  padding: 2rem 0;
+  padding: 1rem 1.25rem 2rem;
+  gap: 1.25rem;
   flex-direction: row;
-  align-items: stretch;
-  justify-content: space-around;
+  align-items: flex-start;
+  justify-content: center;
   flex-wrap: wrap;
   width: 100%;
 }
 
 .display {
+  box-sizing: border-box;
   display: flex;
   justify-content: center;
   flex-direction: column;
@@ -99,12 +107,39 @@
   max-width: 100%;
 }
 
+/* In 3D mode on desktop/MacBook screens, let the Three.js viewport expand to use
+   all available width beside the 360px settings column instead of capping at 600px,
+   while keeping the 3D canvas and the game FOV panel below strictly matched in width. */
+.display3d {
+  --fov3d-width: min(100%, calc((100dvh - 150px) * 4 / 3));
+}
+
+@media (orientation: portrait) and (max-width: 959px) {
+  .display3d {
+    --fov3d-width: min(100%, calc((100dvh - 150px) * 3 / 4));
+  }
+}
+
+@media (min-width: 960px) {
+  .body3d {
+    flex-wrap: nowrap;
+  }
+
+  .display3d {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 1440px;
+  }
+}
+
 .mainform {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: stretch;
   width: 360px;
+  flex-shrink: 0;
 }
 
 /* >= 960px: an ordinary column next to the canvas (display: contents makes this
@@ -174,6 +209,7 @@
   flex: 1;
   min-height: 0;
   padding: 0;
+  gap: 0;
   flex-wrap: nowrap;
   align-items: stretch;
   justify-content: flex-start;
@@ -190,10 +226,12 @@
   overflow-y: auto;
   overflow-x: hidden;
   justify-content: flex-start;
+  --fov3d-width: 100%;
 }
 
 /* The pane has a fixed height, so default flex-shrink would squash the canvas
    (which stretches its bitmap to fit) instead of letting the pane scroll. */
+.bodySplit .previewContainer,
 .bodySplit .canvas,
 .bodySplit .gameFovData {
   flex-shrink: 0;
@@ -354,6 +392,7 @@
 }
 
 .gameFovData {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -365,6 +404,11 @@
   background-color: #f9f9f9;
   box-shadow: 0 0 1em rgba(0, 0, 0, 0.1);
   width: 100%;
+}
+
+.gameFovData3d {
+  width: var(--fov3d-width, 100%);
+  max-width: 100%;
 }
 
 .slider {
@@ -425,4 +469,125 @@
    needed here. */
 .guidesLink {
   text-decoration: none;
+}
+
+.previewContainer {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 600px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.previewContainer3d {
+  width: var(--fov3d-width, 100%);
+  max-width: 100%;
+}
+
+.viewModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background-color: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+
+.viewModeBtn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.viewModeBtn:hover {
+  color: #0f172a;
+}
+
+.viewModeBtnActive {
+  background-color: #ffffff;
+  color: #1677ff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.sliderWithMarker {
+  position: relative;
+  flex: 1;
+}
+
+.sliderMarkerTrack {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sliderOptimalDot {
+  position: absolute;
+  top: 14.5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: #f59e0b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(217, 119, 6, 0.75);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.sliderOptimalDot:hover {
+  transform: translate(-50%, -50%) scale(1.25);
+  background-color: #d97706;
+}
+
+.sliderOptimalDotDisabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.optimalAngleBtn {
+  appearance: none;
+  border: 1px solid rgba(217, 119, 6, 0.38);
+  background: rgba(254, 243, 199, 0.65);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin-left: 8px;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.optimalAngleBtn:hover:not(:disabled) {
+  background: rgba(253, 230, 138, 0.9);
+  border-color: rgba(217, 119, 6, 0.7);
+}
+
+.optimalAngleBtnActive {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #ffffff;
+}
+
+.optimalAngleBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

@@ -1,0 +1,689 @@
+import * as THREE from 'three';
+import {
+  Fov3DParams,
+  computeMonitorDimensions,
+  computeMonitorPanels,
+  createMonitorHousingGeometry,
+  createScreenSurfaceGeometry,
+} from './geometry';
+import {
+  DEFAULT_RIG_POSTURE,
+  RigPosture,
+  buildDriverMannequin,
+  buildSeatAndRig,
+  getRigPostureSpec,
+} from './rigs';
+import {
+  DEFAULT_WHEELBASE_ID,
+  WheelbaseId,
+  buildWheelbaseAndDeckGroup,
+  getWheelbaseSpec,
+} from './wheelbases';
+
+export interface RoomSceneController {
+  scene: THREE.Scene;
+  headGroup: THREE.Group;
+  fovLinesGroup: THREE.Group;
+  screenMaterial: THREE.ShaderMaterial;
+  getEyeHeight: () => number;
+  updateMonitors: (params: Fov3DParams) => {
+    boundingCenter: THREE.Vector3;
+    boundingRadius: number;
+  };
+  updateWheelbase: (wheelbaseId: WheelbaseId) => void;
+  updateRigPosture: (posture: RigPosture) => {
+    boundingCenter: THREE.Vector3;
+    boundingRadius: number;
+  } | null;
+  dispose: () => void;
+}
+
+/**
+ * Custom ShaderMaterial that projects the 3D racing game cubemap onto any flat,
+ * curved, or multi-angled triple monitor using the EXACT ray from the physical
+ * driver's eyes (uEyePos) to each 3D point on the screen surface (vWorldPos).
+ *
+ * This guarantees 100% mathematically accurate 1:1 FOV alignment across single,
+ * curved, and triple monitor setups!
+ */
+function createMonitorScreenMaterial(
+  gameCubeTexture: THREE.CubeTexture,
+  carBasisMatrix: THREE.Matrix3,
+  initialEyeHeight: number,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uGameCube: { value: gameCubeTexture },
+      uEyePos: { value: new THREE.Vector3(0, initialEyeHeight, 0) },
+      uCarBasis: { value: carBasisMatrix },
+      uScreenBrightness: { value: 1.06 },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec2 vUv;
+
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform samplerCube uGameCube;
+      uniform vec3 uEyePos;
+      uniform mat3 uCarBasis;
+      uniform float uScreenBrightness;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec2 vUv;
+
+      void main() {
+        // Exact optical ray from physical driver eye to this physical pixel on the monitor
+        vec3 roomDir = normalize(vWorldPos - uEyePos);
+        // Transform into the racing car's world orientation inside the game scene
+        vec3 gameDir = uCarBasis * roomDir;
+
+        vec4 gameColor = textureCube(uGameCube, gameDir);
+        vec3 col = gameColor.rgb * uScreenBrightness;
+
+        // Subtle screen edge bezel vignette
+        float edgeX = smoothstep(0.0, 0.014, vUv.x) * smoothstep(0.0, 0.014, 1.0 - vUv.x);
+        float edgeY = smoothstep(0.0, 0.02, vUv.y) * smoothstep(0.0, 0.02, 1.0 - vUv.y);
+        col *= mix(0.72, 1.0, edgeX * edgeY);
+
+        // Subtle semi-gloss LCD reflection sheen when viewed at steep oblique angles
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        float ndotv = clamp(dot(normalize(vWorldNormal), viewDir), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndotv, 4.0) * 0.14;
+        col = mix(col, vec3(0.95, 0.97, 1.0), fresnel);
+
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/**
+ * Clean, bright white architectural studio room.
+ * Uses BackSide walls so walls behind the rig stay visible while walls between
+ * the orbit camera and the scene automatically back-face cull and never block the view.
+ */
+function buildWhiteRoom(): THREE.Group {
+  const room = new THREE.Group();
+
+  // Floor (bright clean white studio floor)
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.14,
+    roughness: 0.9,
+    metalness: 0.0,
+  });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, 0, -1.0);
+  floor.receiveShadow = true;
+  room.add(floor);
+
+  // Subtle 50 cm architectural scale grid on the floor
+  const grid = new THREE.GridHelper(10, 20, 0xdce2ea, 0xedf1f6);
+  grid.position.set(0, 0.002, -1.0);
+  room.add(grid);
+
+  // Inward-facing bright white studio room box (cutaway automatically via BackSide!)
+  const roomW = 8.4;
+  const roomH = 4.0;
+  const roomD = 9.0;
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xf8fafc,
+    emissiveIntensity: 0.32,
+    roughness: 0.95,
+    metalness: 0.0,
+    side: THREE.BackSide,
+  });
+  const ceilingMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.4,
+    roughness: 0.98,
+    side: THREE.BackSide,
+  });
+  const floorHiddenMat = new THREE.MeshBasicMaterial({ visible: false });
+
+  // BoxGeometry material order: +x, -x, +y (ceiling), -y (floor), +z, -z
+  const roomBox = new THREE.Mesh(new THREE.BoxGeometry(roomW, roomH, roomD), [
+    wallMat,
+    wallMat,
+    ceilingMat,
+    floorHiddenMat,
+    wallMat,
+    wallMat,
+  ]);
+  roomBox.position.set(0, roomH / 2, -1.2);
+  roomBox.receiveShadow = true;
+  room.add(roomBox);
+
+  // Subtle baseboard trim along walls (FrontSide facing inward so near-wall trim stays unobtrusive)
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xe6eaf0, roughness: 0.85 });
+  const trimH = 0.09;
+  const trimSpecs: { w: number; d: number; x: number; z: number }[] = [
+    { w: roomW, d: 0.02, x: 0, z: -1.2 - roomD / 2 + 0.01 },
+    { w: roomW, d: 0.02, x: 0, z: -1.2 + roomD / 2 - 0.01 },
+    { w: 0.02, d: roomD, x: -roomW / 2 + 0.01, z: -1.2 },
+    { w: 0.02, d: roomD, x: roomW / 2 - 0.01, z: -1.2 },
+  ];
+  trimSpecs.forEach(({ w, d, x, z }) => {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(w, trimH, d), trimMat);
+    trim.position.set(x, trimH / 2, z);
+    room.add(trim);
+  });
+
+  // Soft studio ceiling light panel (visual architectural cue)
+  const softbox = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.6, 2.6),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.FrontSide }),
+  );
+  softbox.rotation.x = Math.PI / 2;
+  softbox.position.set(0, roomH - 0.02, -0.5);
+  room.add(softbox);
+
+  return room;
+}
+
+/**
+ * Creates the full white-room 3D scene and returns a controller for live monitor,
+ * wheelbase, and rig seating posture updates.
+ */
+export function createRoomScene(
+  gameCubeTexture: THREE.CubeTexture,
+  carBasisMatrix: THREE.Matrix3,
+): RoomSceneController {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xffffff);
+
+  let currentRigPosture: RigPosture = DEFAULT_RIG_POSTURE;
+  let currentWheelbaseId: WheelbaseId = DEFAULT_WHEELBASE_ID;
+  let currentMonitorParams: Fov3DParams | null = null;
+
+  const getEyeHeight = () => getRigPostureSpec(currentRigPosture).eyeHeight;
+
+  // Crisp bright studio lighting for the white room
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0xf1f5f9, 1.45);
+  scene.add(hemiLight);
+
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+  keyLight.position.set(2.6, 4.8, 2.8);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.camera.near = 0.5;
+  keyLight.shadow.camera.far = 14;
+  keyLight.shadow.camera.left = -4.5;
+  keyLight.shadow.camera.right = 4.5;
+  keyLight.shadow.camera.top = 4.5;
+  keyLight.shadow.camera.bottom = -4.5;
+  keyLight.shadow.bias = -0.0005;
+  scene.add(keyLight);
+
+  const fillLight = new THREE.DirectionalLight(0xf8fbff, 0.72);
+  fillLight.position.set(-3.2, 2.8, -1.6);
+  scene.add(fillLight);
+
+  // Static architectural white studio room
+  scene.add(buildWhiteRoom());
+
+  // Dynamic rig, driver mannequin, wheelbase, monitors, stand, and FOV sightlines
+  const rigGroup = new THREE.Group();
+  scene.add(rigGroup);
+
+  const headGroup = new THREE.Group();
+  scene.add(headGroup);
+
+  const wheelbaseGroup = new THREE.Group();
+  scene.add(wheelbaseGroup);
+
+  const monitorGroup = new THREE.Group();
+  scene.add(monitorGroup);
+
+  const standGroup = new THREE.Group();
+  scene.add(standGroup);
+
+  const fovLinesGroup = new THREE.Group();
+  scene.add(fovLinesGroup);
+
+  // Shared materials
+  const screenMaterial = createMonitorScreenMaterial(
+    gameCubeTexture,
+    carBasisMatrix,
+    getEyeHeight(),
+  );
+  const housingMaterial = new THREE.MeshStandardMaterial({
+    color: 0x1b1f27,
+    roughness: 0.42,
+    metalness: 0.28,
+  });
+  const ledMaterial = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+  const standMat = new THREE.MeshStandardMaterial({
+    color: 0x2b303a,
+    roughness: 0.48,
+    metalness: 0.62,
+  });
+  const standAluMat = new THREE.MeshStandardMaterial({
+    color: 0xbec7d4,
+    roughness: 0.35,
+    metalness: 0.72,
+  });
+  const wbAluMat = new THREE.MeshStandardMaterial({ color: 0xcbd2dc, roughness: 0.35, metalness: 0.72 });
+  const wbDarkMetalMat = new THREE.MeshStandardMaterial({ color: 0x22262f, roughness: 0.45, metalness: 0.55 });
+  const wbShellMat = new THREE.MeshStandardMaterial({ color: 0x1b1e25, roughness: 0.35, metalness: 0.25 });
+  const wbAccentMat = new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.45, metalness: 0.15 });
+  const sharedWbMaterials = new Set<THREE.Material>([wbAluMat, wbDarkMetalMat, wbShellMat, wbAccentMat]);
+
+  const disposeGroupFully = (group: THREE.Group, keepMaterials?: Set<THREE.Material>) => {
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      const localMats = new Set<THREE.Material>();
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
+          obj.geometry.dispose();
+          const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+          list.forEach((m) => {
+            if (!keepMaterials || !keepMaterials.has(m)) localMats.add(m);
+          });
+        }
+      });
+      localMats.forEach((m) => m.dispose());
+    }
+  };
+
+  const rebuildRigAndDriver = () => {
+    disposeGroupFully(rigGroup);
+    disposeGroupFully(headGroup);
+    rigGroup.add(buildSeatAndRig(currentRigPosture));
+    headGroup.add(buildDriverMannequin(currentRigPosture));
+    screenMaterial.uniforms.uEyePos.value.set(0, getEyeHeight(), 0);
+  };
+
+  const updateWheelbase = (wheelbaseId: WheelbaseId) => {
+    currentWheelbaseId = wheelbaseId;
+    disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
+
+    const spec = getWheelbaseSpec(wheelbaseId);
+    const rigSpec = getRigPostureSpec(currentRigPosture);
+    const built = buildWheelbaseAndDeckGroup(
+      spec,
+      rigSpec.eyeHeight,
+      {
+        aluMat: wbAluMat,
+        darkMetalMat: wbDarkMetalMat,
+        shellMat: wbShellMat,
+        accentMat: wbAccentMat,
+      },
+      rigSpec.wheelOffsetY,
+      rigSpec.wheelTiltRad,
+    );
+    wheelbaseGroup.add(built);
+  };
+
+  // Build initial default rig posture (GT3) & wheelbase (Simagic Alpha)
+  rebuildRigAndDriver();
+  updateWheelbase(DEFAULT_WHEELBASE_ID);
+
+  const fovRayRedMat = new THREE.LineBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const fovRayCenterMat = new THREE.LineBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.38,
+  });
+  const fovRayBlueMat = new THREE.LineBasicMaterial({
+    color: 0x2563eb,
+    transparent: true,
+    opacity: 0.75,
+  });
+  const fovFanRedMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.08,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const fovFanBlueMat = new THREE.MeshBasicMaterial({
+    color: 0x2563eb,
+    transparent: true,
+    opacity: 0.08,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const distanceDashMat = new THREE.LineDashedMaterial({
+    color: 0x64748b,
+    dashSize: 0.04,
+    gapSize: 0.03,
+    transparent: true,
+    opacity: 0.75,
+  });
+
+  const clearGroupGeometries = (group: THREE.Group) => {
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
+          obj.geometry.dispose();
+        }
+      });
+    }
+  };
+
+  const updateMonitors = (params: Fov3DParams) => {
+    currentMonitorParams = params;
+    clearGroupGeometries(monitorGroup);
+    clearGroupGeometries(standGroup);
+    clearGroupGeometries(fovLinesGroup);
+
+    const eyeH = getEyeHeight();
+    const eyePos = new THREE.Vector3(0, eyeH, 0);
+    const dims = computeMonitorDimensions(params);
+    const heightOffsetM = (params.monitorHeightOffset || 0) * 0.01;
+    const monitorCenterY = Math.max(eyeH + heightOffsetM, dims.height / 2 + 0.06);
+    const tiltRad = params.applyMonitorTilt
+      ? Math.atan2(monitorCenterY - eyeH, dims.distance)
+      : 0;
+
+    // Compute panel layouts in local coordinates centered around the tilt pivot (0, monitorCenterY, -dims.distance)
+    const panels = computeMonitorPanels(params, dims, monitorCenterY);
+    const pivot = new THREE.Vector3(0, monitorCenterY, -dims.distance);
+
+    // Helper to transform a point from un-tilted panel space into tilted room world space
+    const tiltPoint = (pt: THREE.Vector3) => {
+      const p = pt.clone().sub(pivot);
+      p.applyAxisAngle(new THREE.Vector3(1, 0, 0), tiltRad);
+      return p.add(pivot);
+    };
+
+    // Pivot container that tilts the monitor assembly cleanly around the center screen's center
+    const monitorPivot = new THREE.Group();
+    monitorPivot.position.copy(pivot);
+    monitorPivot.rotation.x = tiltRad;
+    monitorGroup.add(monitorPivot);
+
+    // Build monitor panels inside monitorPivot
+    panels.forEach((panel) => {
+      const panelGroup = new THREE.Group();
+      panelGroup.position.copy(panel.position).sub(pivot);
+      panelGroup.rotation.y = panel.rotationY;
+
+      const surfaceGeo = createScreenSurfaceGeometry(dims, 48);
+      const surfaceMesh = new THREE.Mesh(surfaceGeo, screenMaterial);
+      panelGroup.add(surfaceMesh);
+
+      const housingGeo = createMonitorHousingGeometry(dims, 0.011, 0.022, 0.026, 48);
+      const housingMesh = new THREE.Mesh(housingGeo, housingMaterial);
+      housingMesh.castShadow = true;
+      housingMesh.receiveShadow = true;
+      panelGroup.add(housingMesh);
+
+      // Tiny power LED indicator on center monitor bottom-right bezel
+      if (panel.id === 'center') {
+        const led = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.003, 0.004), ledMaterial);
+        led.position.set(dims.chordWidth / 2 - 0.03, -dims.height / 2 - 0.012, 0.002);
+        panelGroup.add(led);
+      }
+
+      monitorPivot.add(panelGroup);
+    });
+
+    // === Adaptive Monitor Stand ===
+    const rearClearance = 0.11;
+    const standBackZ = -dims.distance - rearClearance * Math.cos(tiltRad);
+    const standTopY = monitorCenterY + rearClearance * Math.sin(tiltRad);
+    const standHalfSpan = Math.min(Math.max(dims.chordWidth * 0.42, 0.26), 0.95);
+    const standHeight = Math.max(standTopY + 0.05, 0.65);
+
+    // Left & right floor legs + vertical uprights (strictly behind center monitor, scaling with monitor height!)
+    for (const sx of [-standHalfSpan, standHalfSpan]) {
+      const upright = new THREE.Mesh(new THREE.BoxGeometry(0.045, standHeight, 0.045), standAluMat);
+      upright.position.set(sx, standHeight / 2, standBackZ);
+      upright.castShadow = true;
+      standGroup.add(upright);
+
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.04, 0.56), standMat);
+      foot.position.set(sx, 0.02, standBackZ + 0.06);
+      foot.castShadow = true;
+      foot.receiveShadow = true;
+      standGroup.add(foot);
+    }
+
+    // Tilting upper rail assembly (crossbar + VESA mounts + triple arms) mounted to the uprights
+    const railPivot = new THREE.Group();
+    railPivot.position.copy(pivot);
+    railPivot.rotation.x = tiltRad;
+    standGroup.add(railPivot);
+
+    // Main horizontal monitor mounting bar.
+    const elbowHalfX = dims.chordWidth / 2 + dims.sagitta + rearClearance;
+    const mainBarW = params.isTripleMonitor
+      ? Math.max(standHalfSpan * 2 + 0.08, elbowHalfX * 2)
+      : Math.max(standHalfSpan * 2 + 0.08, dims.chordWidth * 0.72);
+    const mainBar = new THREE.Mesh(new THREE.BoxGeometry(mainBarW, 0.045, 0.045), standAluMat);
+    mainBar.position.set(0, 0, -rearClearance);
+    mainBar.castShadow = true;
+    railPivot.add(mainBar);
+
+    // Center VESA bracket connecting crossbar cleanly to center monitor rear housing
+    const vesaDepth = rearClearance - 0.028;
+    const vesaConnector = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, vesaDepth), standMat);
+    vesaConnector.position.set(0, 0, -0.028 - vesaDepth / 2);
+    railPivot.add(vesaConnector);
+
+    // Articulated side monitor support arms + VESA mounts for triple monitors
+    if (params.isTripleMonitor) {
+      const leftPanel = panels.find((p) => p.id === 'left');
+      const rightPanel = panels.find((p) => p.id === 'right');
+      [leftPanel, rightPanel].forEach((p) => {
+        if (!p) return;
+        const sideSign = p.id === 'left' ? -1 : 1;
+        // True outward rear normal of rotated monitor panel (local -Z rotated by p.rotationY)
+        const backNormal = new THREE.Vector3(
+          -Math.sin(p.rotationY),
+          0,
+          -Math.cos(p.rotationY),
+        );
+
+        // Work in railPivot local space so arms tilt seamlessly with the screens
+        const localCenter = p.centerWorld.clone().sub(pivot);
+        const elbowPos = new THREE.Vector3(sideSign * mainBarW / 2, 0, -rearClearance);
+        const sideVesaRailPos = localCenter.clone().addScaledVector(backNormal, rearClearance);
+
+        // Pivot joint collar at elbow
+        const pivotJoint = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.062, 0.062), standMat);
+        pivotJoint.position.copy(elbowPos);
+        railPivot.add(pivotJoint);
+
+        // Side support arm from outer pivot elbow -> behind side monitor center (local-space orientation!)
+        const dir = new THREE.Vector3().subVectors(sideVesaRailPos, elbowPos);
+        const len = dir.length();
+        if (len > 0.02) {
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.038, len), standAluMat);
+          arm.position.copy(elbowPos).addScaledVector(dir, 0.5);
+          arm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
+          arm.castShadow = true;
+          railPivot.add(arm);
+        }
+
+        // Side VESA bracket connecting the arm cleanly into the side monitor's rear housing
+        const sideVesa = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, vesaDepth), standMat);
+        sideVesa.position
+          .copy(localCenter)
+          .addScaledVector(backNormal, 0.028 + vesaDepth / 2);
+        sideVesa.rotation.y = p.rotationY;
+        railPivot.add(sideVesa);
+      });
+    }
+
+    // === FOV Sightlines & Translucent Fan Planes (follow height & tilt exactly!) ===
+    const centerPanel = panels[0];
+    const centerLeftW = tiltPoint(centerPanel.leftEdgeWorld);
+    const centerRightW = tiltPoint(centerPanel.rightEdgeWorld);
+    const outerLeft = tiltPoint(
+      params.isTripleMonitor
+        ? panels.find((p) => p.id === 'left')!.leftEdgeWorld
+        : centerPanel.leftEdgeWorld,
+    );
+    const outerRight = tiltPoint(
+      params.isTripleMonitor
+        ? panels.find((p) => p.id === 'right')!.rightEdgeWorld
+        : centerPanel.rightEdgeWorld,
+    );
+
+    // Horizontal outer FOV rays (red)
+    const hRayGeo = new THREE.BufferGeometry().setFromPoints([
+      eyePos,
+      outerLeft,
+      eyePos,
+      outerRight,
+    ]);
+    fovLinesGroup.add(new THREE.LineSegments(hRayGeo, fovRayRedMat));
+
+    // Horizontal FOV translucent fan (triangles from eyePos to screen edges)
+    const hFanVerts: number[] = [];
+    const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+      hFanVerts.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    };
+    if (params.isTripleMonitor) {
+      pushTri(eyePos, outerLeft, centerLeftW);
+      pushTri(eyePos, centerLeftW, centerRightW);
+      pushTri(eyePos, centerRightW, outerRight);
+
+      // Subtle inner center-monitor rays
+      const cRayGeo = new THREE.BufferGeometry().setFromPoints([
+        eyePos,
+        centerLeftW,
+        eyePos,
+        centerRightW,
+      ]);
+      fovLinesGroup.add(new THREE.LineSegments(cRayGeo, fovRayCenterMat));
+    } else {
+      pushTri(eyePos, centerLeftW, centerRightW);
+    }
+    const hFanGeo = new THREE.BufferGeometry();
+    hFanGeo.setAttribute('position', new THREE.Float32BufferAttribute(hFanVerts, 3));
+    fovLinesGroup.add(new THREE.Mesh(hFanGeo, fovFanRedMat));
+
+    // Vertical FOV rays & fan at center meridian (blue)
+    const topCenter = tiltPoint(new THREE.Vector3(0, monitorCenterY + dims.height / 2, -dims.distance));
+    const bottomCenter = tiltPoint(new THREE.Vector3(0, monitorCenterY - dims.height / 2, -dims.distance));
+    const vRayGeo = new THREE.BufferGeometry().setFromPoints([
+      eyePos,
+      topCenter,
+      eyePos,
+      bottomCenter,
+    ]);
+    fovLinesGroup.add(new THREE.LineSegments(vRayGeo, fovRayBlueMat));
+
+    const vFanGeo = new THREE.BufferGeometry();
+    vFanGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          eyePos.x,
+          eyePos.y,
+          eyePos.z,
+          topCenter.x,
+          topCenter.y,
+          topCenter.z,
+          bottomCenter.x,
+          bottomCenter.y,
+          bottomCenter.z,
+        ],
+        3,
+      ),
+    );
+    fovLinesGroup.add(new THREE.Mesh(vFanGeo, fovFanBlueMat));
+
+    // Center eye-to-screen dashed distance line (points straight from eye to raised monitor center)
+    const distLineGeo = new THREE.BufferGeometry().setFromPoints([
+      eyePos,
+      pivot.clone(),
+    ]);
+    const distLine = new THREE.Line(distLineGeo, distanceDashMat);
+    distLine.computeLineDistances();
+    fovLinesGroup.add(distLine);
+
+    // Compute approximate scene bounding sphere for smooth camera framing
+    const centerZ = -dims.distance * 0.45;
+    const spanX = Math.max(Math.abs(outerLeft.x), Math.abs(outerRight.x), 0.6);
+    const spanZ = Math.max(dims.distance * 0.65, 0.7);
+    const boundingRadius = Math.sqrt(spanX * spanX + spanZ * spanZ + 0.5);
+
+    return {
+      boundingCenter: new THREE.Vector3(0, eyeH * 0.85, centerZ),
+      boundingRadius,
+    };
+  };
+
+  const updateRigPosture = (posture: RigPosture) => {
+    currentRigPosture = posture;
+    rebuildRigAndDriver();
+    updateWheelbase(currentWheelbaseId);
+    if (currentMonitorParams) {
+      return updateMonitors(currentMonitorParams);
+    }
+    return null;
+  };
+
+  const dispose = () => {
+    disposeGroupFully(rigGroup);
+    disposeGroupFully(headGroup);
+    disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
+    clearGroupGeometries(monitorGroup);
+    clearGroupGeometries(standGroup);
+    clearGroupGeometries(fovLinesGroup);
+    scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+    screenMaterial.dispose();
+    housingMaterial.dispose();
+    ledMaterial.dispose();
+    standMat.dispose();
+    standAluMat.dispose();
+    wbAluMat.dispose();
+    wbDarkMetalMat.dispose();
+    wbShellMat.dispose();
+    wbAccentMat.dispose();
+    fovRayRedMat.dispose();
+    fovRayCenterMat.dispose();
+    fovRayBlueMat.dispose();
+    fovFanRedMat.dispose();
+    fovFanBlueMat.dispose();
+    distanceDashMat.dispose();
+  };
+
+  return {
+    scene,
+    headGroup,
+    fovLinesGroup,
+    screenMaterial,
+    getEyeHeight,
+    updateMonitors,
+    updateWheelbase,
+    updateRigPosture,
+    dispose,
+  };
+}
