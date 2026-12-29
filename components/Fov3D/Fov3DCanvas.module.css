@@ -366,10 +366,15 @@
   color: #ffffff;
 }
 
-/* Portrait mobile / narrow vertical viewport: switch to 3:4 portrait aspect ratio */
+/* Portrait mobile / narrow vertical viewport: switch to 3:4 portrait aspect ratio,
+   except when the bottom settings drawer is open (.wrapperLandscape reverts to 4:3) */
 @media (orientation: portrait) and (max-width: 959px) {
   .wrapper {
     aspect-ratio: 3 / 4;
+  }
+
+  .wrapper.wrapperLandscape {
+    aspect-ratio: 4 / 3;
   }
 }
 

@@ -1874,6 +1874,7 @@ const Home: NextPage = () => {
               {viewMode === '3d' ? (
                 <Fov3DCanvas
                   ref={fov3dRef}
+                  forceLandscapeAspect={isSplitShell}
                   params={{
                     distanceToScreen,
                     screenSize,

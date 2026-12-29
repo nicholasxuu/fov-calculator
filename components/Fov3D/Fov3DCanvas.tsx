@@ -30,6 +30,7 @@ export interface Fov3DCanvasHandle {
 
 interface Fov3DCanvasProps {
   params: Fov3DParams;
+  forceLandscapeAspect?: boolean;
 }
 
 const DEFAULT_DRIVER_HFOV = 110;
@@ -108,7 +109,7 @@ function hFovToVFov(hFovDeg: number, aspect: number): number {
 }
 
 export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
-  function Fov3DCanvas({ params }, ref) {
+  function Fov3DCanvas({ params, forceLandscapeAspect = false }, ref) {
     const { t } = useTranslation();
     const containerRef = useRef<HTMLDivElement>(null);
 
@@ -515,7 +516,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const wheelbaseBrands = Array.from(new Set(WHEELBASE_SPECS.map((w) => w.brand)));
 
     return (
-      <div className={styles.wrapper}>
+      <div
+        className={`${styles.wrapper}${forceLandscapeAspect ? ` ${styles.wrapperLandscape}` : ''}`}
+      >
         <div ref={containerRef} className={styles.canvasHost} />
 
         {/* Top-left camera presets + car selector */}
