@@ -15,6 +15,7 @@ import React from 'react';
 import { useStickyState, setFreezeStickyWrites } from '../utils/useStickyState';
 import { GameList } from '../src/games';
 import { parseShareUrl, syncQueryToConfig } from '../utils/shareUrl';
+import { Fov3DCanvas, Fov3DCanvasHandle } from '../components/Fov3D/Fov3DCanvas';
 
 
 // ===== 画布和显示相关常量 =====
@@ -130,6 +131,8 @@ const MIN_TRIPLE_MONITOR_ANGLE = 0;     // 三联屏最小角度
 const MAX_TRIPLE_MONITOR_ANGLE = 90;    // 三联屏最大角度
 const MIN_SCREEN_SIZE = 5;              // 最小屏幕尺寸（英寸）
 const MAX_SCREEN_SIZE = 110;            // 最大屏幕尺寸（英寸）
+const MIN_MONITOR_HEIGHT_OFFSET = -20;  // 显示器高度微调下限（厘米）
+const MAX_MONITOR_HEIGHT_OFFSET = 30;   // 显示器高度微调上限（厘米）
 const SLIDER_VALUE_MIN = 0;             // 滑块最小值
 const SLIDER_VALUE_MAX = 100;           // 滑块最大值
 
@@ -380,7 +383,8 @@ const drawAngle = (
   textOffsetX: number,
   textOffsetY: number,
   angleNum: number = 0,
-  angleNumOffsetX: number = 0
+  angleNumOffsetX: number = 0,
+  forceShowLabel: boolean = false,
 ) => {
   ctx.globalAlpha = ALPHA_OPAQUE;
   ctx.strokeStyle = MONITOR_COLOR;
@@ -396,7 +400,7 @@ const drawAngle = (
   ctx.lineTo(toX, toY);
   ctx.stroke();
 
-  if (fromX === toX) {
+  if (fromX === toX || forceShowLabel) {
     ctx.globalAlpha = ALPHA_OPAQUE;
     ctx.font = scaledFont(TEXT_SIZE);
     ctx.fillText(`${angleNum}\u00b0`, centerX + scaled(textOffsetX + angleNumOffsetX), centerY + textOffsetY + scaled(TEXT_SIZE) / 2)
@@ -447,6 +451,8 @@ const drawSpecText = (
   curvature: number,
   headSY: number,
   ppd: number,
+  monitorHeightOffset: number = 0,
+  recommendedTiltDeg: number = 0,
 ) => {
   ctx.globalAlpha = ALPHA_OPAQUE;
   ctx.fillStyle = TEXT_COLOR;
@@ -454,6 +460,13 @@ const drawSpecText = (
   ctx.fillText(`${screenSize}${t("inch")} ${isTripleMonitor ? `${t("tripleMonitor")} ${tripleMonitorAngle}\u00B0 ${t("angle")}` : ""}`, SPEC_TEXT_OFFSET_X, headSY - scaled(SPEC_TEXT_LINE1_OFFSET_Y));
   ctx.fillText(`${aspectRatioA}:${aspectRatioB} ${curvature > 0 ? `${curvature}0R` : t("flat")}`, SPEC_TEXT_OFFSET_X, headSY - scaled(SPEC_TEXT_LINE2_OFFSET_Y));
   ctx.fillText(`${t("ppd")}: ${ppd.toFixed(1)}`, SPEC_TEXT_OFFSET_X, headSY + scaled(SPEC_TEXT_LINE3_OFFSET_Y));
+  if (monitorHeightOffset !== 0) {
+    ctx.fillText(
+      `${monitorHeightOffset > 0 ? '+' : ''}${monitorHeightOffset}cm / ${t("tiltShort")} ${recommendedTiltDeg > 0 ? '+' : ''}${recommendedTiltDeg.toFixed(1)}\u00B0`,
+      SPEC_TEXT_OFFSET_X,
+      headSY + scaled(SPEC_TEXT_LINE3_OFFSET_Y + 20),
+    );
+  }
 }
 
 const drawWatermark = (ctx: CanvasRenderingContext2D, canvasWidth: number) => {
@@ -478,6 +491,8 @@ const drawMonitors = (
   horizontalTripleAngleNum: number,
   totalWidth: number,
   distanceToScreen: number,
+  monitorHeightOffset: number = 0,
+  applyMonitorTilt: boolean = true,
 ) => {
   console.log("draw monitors");
   ctx.globalAlpha = ALPHA_SEMI_TRANSPARENT;
@@ -496,13 +511,58 @@ const drawMonitors = (
     tripleAngle,
   } = displayPos;
 
-  // side view, center monitor front
+  // side view, center monitor front (supports vertical height offset + optional tilt toward eye)
+  const sideMonCenterY = monSY + monitorInfo.h / 2;
+  const tiltRad =
+    applyMonitorTilt && monitorHeightOffset !== 0
+      ? Math.atan2(monitorHeightOffset, Math.max(distanceToScreen, 1))
+      : 0;
+  const halfH = monitorInfo.h / 2;
+  const sideTopX = sideMonX + halfH * Math.sin(tiltRad);
+  const sideTopY = sideMonCenterY - halfH * Math.cos(tiltRad);
+  const sideBotX = sideMonX - halfH * Math.sin(tiltRad);
+  const sideBotY = sideMonCenterY + halfH * Math.cos(tiltRad);
+
   ctx.lineWidth = MONITOR_THICKNESS;
-  drawLine(ctx, sideMonX, monSY, monSY + monitorInfo.h);
-  drawAngle(ctx, headX, headSY, sideMonX, monSY, sideMonX, monSY + monitorInfo.h, ANGLE_TEXT_OFFSET_X, ANGLE_TEXT_OFFSET_Y, verticalAngleNum);
+  ctx.globalAlpha = ALPHA_TRANSPARENT;
+  ctx.strokeStyle = MONITOR_COLOR;
+  ctx.beginPath();
+  ctx.moveTo(sideTopX, sideTopY);
+  ctx.lineTo(sideBotX, sideBotY);
+  ctx.stroke();
+
+  const angleLabelOffsetY = (sideMonCenterY - headSY) * 0.25;
+  drawAngle(
+    ctx,
+    headX,
+    headSY,
+    sideTopX,
+    sideTopY,
+    sideBotX,
+    sideBotY,
+    ANGLE_TEXT_OFFSET_X,
+    angleLabelOffsetY,
+    verticalAngleNum,
+    0,
+    true,
+  );
   drawDistanceLine(ctx, topMonX, headX, headSY, distanceToScreen);
 
-  drawLengthCalibration(ctx, monitorInfo.h, headSY, sideMonX - SIDE_MONITOR_CALIBRATION_OFFSET);
+  // If monitor is vertically offset, draw a subtle dashed center sightline to the raised/lowered center
+  if (monitorHeightOffset !== 0) {
+    ctx.globalAlpha = ALPHA_SEMI_TRANSPARENT;
+    ctx.strokeStyle = MONITOR_COLOR;
+    ctx.lineWidth = LINE_WIDTH_THIN;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(headX, headSY);
+    ctx.lineTo(sideMonX, sideMonCenterY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  const sideCalibX = Math.min(sideTopX, sideBotX) - SIDE_MONITOR_CALIBRATION_OFFSET;
+  drawLengthCalibration(ctx, monitorInfo.h, sideMonCenterY, sideCalibX);
 
   // top view, center monitor
   ctx.lineWidth = MONITOR_THICKNESS;
@@ -648,6 +708,7 @@ const calculateDisplayXYPos = (
   distanceToScreen: number,
   monitorInfo: any,
   tripleMonitorAngle: number,
+  monitorHeightOffset: number = 0,
 ) => {
   var headX = headPositions.x + xOffset;
   var headTY = headPositions.ty;
@@ -657,7 +718,7 @@ const calculateDisplayXYPos = (
   var sideMonX = headX - distanceToScreen * carScale;
 
   var monTY = headTY - monitorInfo.w / 2;
-  var monSY = headSY - monitorInfo.h / 2;
+  var monSY = headSY - monitorHeightOffset * carScale - monitorInfo.h / 2;
   var tripleAngle = tripleMonitorAngle;
 
   var monLeftY = headTY + monitorInfo.w / 2;
@@ -857,6 +918,9 @@ const calculateRequiredScale = (
 
 const Home: NextPage = () => {
   const canvas = useRef<HTMLCanvasElement>(null)
+  const fov3dRef = useRef<Fov3DCanvasHandle>(null)
+  const previewContainerRef = useRef<HTMLDivElement>(null)
+  const [viewMode, setViewMode] = useStickyState("3d", "viewMode");
 
   const { t } = useTranslation();
 
@@ -935,6 +999,8 @@ const Home: NextPage = () => {
   const [curvature, setCurvature] = useStickyState(0, "curvature", urlConfig.curvature)
   const [isTripleMonitor, setIsTripleMonitor] = useStickyState(true, "isTripleMonitor", urlConfig.isTripleMonitor)
   const [tripleMonitorAngle, setTripleMonitorAngle] = useStickyState(60, "tripleMonitorAngle", urlConfig.tripleMonitorAngle);
+  const [monitorHeightOffset, setMonitorHeightOffset] = useStickyState(0, "monitorHeightOffset", urlConfig.monitorHeightOffset);
+  const [applyMonitorTilt, setApplyMonitorTilt] = useStickyState(true, "applyMonitorTilt", urlConfig.applyMonitorTilt);
   const [showCustomAspectRatioInput, setShowCustomAspectRatioInput] = useState(false);
   const [showCustomCurvatureInput, setShowCustomCurvatureInput] = useState(false);
   const [searchText, setSearchText] = useState("");
@@ -977,6 +1043,139 @@ const Home: NextPage = () => {
     return initialFovs;
   });
 
+  // Pure physical FOV & PPD calculation (independent of 2D/3D canvas rendering)
+  const fovMetrics = React.useMemo(() => {
+    const safeA = Math.max(Number(aspectRatioA) || 16, 0.1);
+    const safeB = Math.max(Number(aspectRatioB) || 9, 0.1);
+    const aspectRatio = safeA / safeB;
+    const mon = getMonitor(screenSize, aspectRatio, curvature, 1);
+
+    const headX = 0;
+    const headY = 0;
+    const sideMonX = headX - distanceToScreen;
+    const topMonX = headX - distanceToScreen + mon.thickness;
+    const monTY = headY - mon.w / 2;
+    const monSY = headY - mon.h / 2;
+
+    const recommendedTiltDeg =
+      Math.atan2(monitorHeightOffset, Math.max(distanceToScreen, 1)) / DEGREES_TO_RADIANS;
+
+    // Exact vertical FOV accounting for vertical height offset & whether the monitor is physically tilted
+    let verticalAngleNum: number;
+    if (monitorHeightOffset === 0) {
+      verticalAngleNum = calcAngleNum(
+        headX,
+        headY,
+        sideMonX,
+        monSY,
+        sideMonX,
+        monSY + mon.h,
+      );
+    } else if (applyMonitorTilt) {
+      // Tilted perpendicular to the eye-to-center line at effective distance sqrt(d^2 + dy^2)
+      const effDist = Math.hypot(distanceToScreen, monitorHeightOffset);
+      verticalAngleNum = (2 * Math.atan(mon.h / (2 * effDist))) / DEGREES_TO_RADIANS;
+    } else {
+      // Vertical monitor (0° tilt) shifted up/down by monitorHeightOffset
+      const topAngle = Math.atan((monitorHeightOffset + mon.h / 2) / distanceToScreen);
+      const botAngle = Math.atan((monitorHeightOffset - mon.h / 2) / distanceToScreen);
+      verticalAngleNum = (topAngle - botAngle) / DEGREES_TO_RADIANS;
+    }
+    const horizontalSingleAngleNum = calcAngleNum(
+      headX,
+      headY,
+      topMonX,
+      monTY,
+      topMonX,
+      monTY + mon.w,
+    );
+
+    let horizontalTripleAngleNum = horizontalSingleAngleNum;
+    if (isTripleMonitor) {
+      const tripleSinX = mon.w * Math.sin(tripleMonitorAngle * DEGREES_TO_RADIANS);
+      const tripleCosY = mon.w * Math.cos(tripleMonitorAngle * DEGREES_TO_RADIANS);
+      horizontalTripleAngleNum = calcAngleNum(
+        headX,
+        headY,
+        topMonX + tripleSinX,
+        monTY - tripleCosY,
+        topMonX + tripleSinX,
+        monTY + mon.w + tripleCosY,
+      );
+    }
+
+    const effDistanceForPpd = Math.hypot(distanceToScreen, monitorHeightOffset);
+    const ppd = calcCenterPpd(screenSize, aspectRatio, resolutionW, effDistanceForPpd);
+    return {
+      verticalAngleNum,
+      horizontalSingleAngleNum,
+      horizontalTripleAngleNum,
+      recommendedTiltDeg,
+      ppd,
+    };
+  }, [
+    distanceToScreen,
+    screenSize,
+    aspectRatioA,
+    aspectRatioB,
+    curvature,
+    isTripleMonitor,
+    tripleMonitorAngle,
+    monitorHeightOffset,
+    applyMonitorTilt,
+    resolutionW,
+  ]);
+
+  // Keep game FOV table updated in both 2D and 3D modes
+  useEffect(() => {
+    const { verticalAngleNum, horizontalTripleAngleNum } = fovMetrics;
+    const newGameFovs: Record<string, string | number> = {
+      vFov: Math.round(verticalAngleNum),
+      hFov: Math.round(horizontalTripleAngleNum),
+    };
+
+    Object.entries(GameList).forEach(([gameKey, gameInfo]) => {
+      let fovValue: string | number = "";
+
+      switch (gameInfo.type) {
+        case "cmf1-16-18":
+          fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_16_18_SCALE, CMF1_16_18_MIN), CMF1_16_18_MAX)).toFixed(gameInfo.digits);
+          break;
+        case "cmf1-19-20":
+          fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_19_20_SCALE, CMF1_19_20_MIN), CMF1_19_20_MAX)).toFixed(gameInfo.digits);
+          break;
+        case "cmf1-21":
+          fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_21_SCALE, CMF1_21_MIN), CMF1_21_MAX)).toFixed(gameInfo.digits);
+          break;
+        case "hfov-rad":
+          fovValue = (verticalAngleNum * DEGREES_TO_RADIANS).toFixed(gameInfo.digits);
+          break;
+        case "hfov-deg":
+          fovValue = horizontalTripleAngleNum.toFixed(gameInfo.digits);
+          break;
+        case "vfov-deg":
+          fovValue = verticalAngleNum.toFixed(gameInfo.digits);
+          break;
+        case "vfov-degx2":
+          fovValue = (verticalAngleNum * 2).toFixed(gameInfo.digits);
+          break;
+        case "vfov-gtr2":
+          fovValue = Math.max(Math.min(GTR2_MAX, (verticalAngleNum / GTR2_VFOV_DIVISOR)), GTR2_MIN).toFixed(gameInfo.digits);
+          break;
+        case "vfov-race07":
+          fovValue = Math.max(Math.min(RACE07_MAX, (verticalAngleNum / RACE07_VFOV_DIVISOR)), RACE07_MIN).toFixed(gameInfo.digits);
+          break;
+        case "vfov-dirtrally":
+          fovValue = Math.ceil((Math.min(DIRT_RALLY_MAX_VFOV, Math.max(DIRT_RALLY_MIN_VFOV, verticalAngleNum)) - DIRT_RALLY_MIN_VFOV) / DIRT_RALLY_STEP);
+          break;
+      }
+
+      newGameFovs[gameKey] = fovValue;
+    });
+
+    setGameFovs(newGameFovs);
+  }, [fovMetrics]);
+
   useEffect(() => {
     i18n.changeLanguage(language)
   }, [language]);
@@ -1001,6 +1200,8 @@ const Home: NextPage = () => {
         resolutionH,
         minPpdMode,
         minPpd,
+        monitorHeightOffset,
+        applyMonitorTilt,
       });
     }, 200);
     return () => clearTimeout(timer);
@@ -1018,6 +1219,8 @@ const Home: NextPage = () => {
     resolutionH,
     minPpdMode,
     minPpd,
+    monitorHeightOffset,
+    applyMonitorTilt,
   ]);
 
   useEffect(() => {
@@ -1113,6 +1316,7 @@ const Home: NextPage = () => {
   }, [gt7Mode, screenSize, aspectRatioA, aspectRatioB, curvature, tripleMonitorAngle])
 
   useEffect(() => {
+    if (viewMode !== '2d') return;
     const drawCanvas = async () => {
       const canvasEl = canvas.current;
       const ctx = canvasEl?.getContext("2d");
@@ -1158,7 +1362,7 @@ const Home: NextPage = () => {
       const tempTopMonX = tempHeadX - distanceToScreen * tempCarScale + tempMonitorInfo.thickness;
       const tempSideMonX = tempHeadX - distanceToScreen * tempCarScale;
       const tempMonTY = tempHeadTY - tempMonitorInfo.w / 2;
-      const tempMonSY = tempHeadSY - tempMonitorInfo.h / 2;
+      const tempMonSY = tempHeadSY - monitorHeightOffset * tempCarScale - tempMonitorInfo.h / 2;
 
       const tempDisplayPos = {
         headX: tempHeadX,
@@ -1189,15 +1393,8 @@ const Home: NextPage = () => {
       drawHeads(ctx)
 
       const monitorInfo = getMonitor(screenSize, aspectRatio, curvature)
-      const displayPos = calculateDisplayXYPos(distanceToScreen, monitorInfo, tripleMonitorAngle);
-      const verticalAngleNum = calcAngleNum(
-        headPositions.x + xOffset,
-        headPositions.sy,
-        displayPos.sideMonX,
-        displayPos.monSY,
-        displayPos.sideMonX,
-        displayPos.monSY + monitorInfo.h
-      )
+      const displayPos = calculateDisplayXYPos(distanceToScreen, monitorInfo, tripleMonitorAngle, monitorHeightOffset);
+      const verticalAngleNum = fovMetrics.verticalAngleNum;
       const horizontalSingleAngleNum = calcAngleNum(
         headPositions.x + xOffset,
         headPositions.ty,
@@ -1236,6 +1433,8 @@ const Home: NextPage = () => {
         Math.round(horizontalTripleAngleNum),
         totalWidth,
         distanceToScreen,
+        monitorHeightOffset,
+        applyMonitorTilt,
       )
 
       drawSpecText(
@@ -1247,63 +1446,18 @@ const Home: NextPage = () => {
         aspectRatioB,
         curvature,
         headPositions.sy,
-        calcCenterPpd(screenSize, aspectRatio, resolutionW, distanceToScreen),
+        fovMetrics.ppd,
+        monitorHeightOffset,
+        fovMetrics.recommendedTiltDeg,
       )
 
       drawWatermark(ctx, bitmapWidth)
-
-      // 计算所有游戏的 FOV 值
-      const newGameFovs: Record<string, string | number> = {
-        vFov: Math.round(verticalAngleNum),
-        hFov: Math.round(horizontalTripleAngleNum),
-      };
-
-      // 根据游戏类型计算对应的 FOV 值
-      Object.entries(GameList).forEach(([gameKey, gameInfo]) => {
-        let fovValue: string | number = "";
-
-        switch (gameInfo.type) {
-          case "cmf1-16-18":
-            fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_16_18_SCALE, CMF1_16_18_MIN), CMF1_16_18_MAX)).toFixed(gameInfo.digits);
-            break;
-          case "cmf1-19-20":
-            fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_19_20_SCALE, CMF1_19_20_MIN), CMF1_19_20_MAX)).toFixed(gameInfo.digits);
-            break;
-          case "cmf1-21":
-            fovValue = (Math.min(Math.max((horizontalTripleAngleNum - CMF1_BASE_ANGLE) / 2 * CMF1_21_SCALE, CMF1_21_MIN), CMF1_21_MAX)).toFixed(gameInfo.digits);
-            break;
-          case "hfov-rad":
-            fovValue = (verticalAngleNum * DEGREES_TO_RADIANS).toFixed(gameInfo.digits);
-            break;
-          case "hfov-deg":
-            fovValue = horizontalTripleAngleNum.toFixed(gameInfo.digits);
-            break;
-          case "vfov-deg":
-            fovValue = verticalAngleNum.toFixed(gameInfo.digits);
-            break;
-          case "vfov-degx2":
-            fovValue = (verticalAngleNum * 2).toFixed(gameInfo.digits);
-            break;
-          case "vfov-gtr2":
-            fovValue = Math.max(Math.min(GTR2_MAX, (verticalAngleNum / GTR2_VFOV_DIVISOR)), GTR2_MIN).toFixed(gameInfo.digits);
-            break;
-          case "vfov-race07":
-            fovValue = Math.max(Math.min(RACE07_MAX, (verticalAngleNum / RACE07_VFOV_DIVISOR)), RACE07_MIN).toFixed(gameInfo.digits);
-            break;
-          case "vfov-dirtrally":
-            fovValue = Math.ceil((Math.min(DIRT_RALLY_MAX_VFOV, Math.max(DIRT_RALLY_MIN_VFOV, verticalAngleNum)) - DIRT_RALLY_MIN_VFOV) / DIRT_RALLY_STEP);
-            break;
-        }
-
-        newGameFovs[gameKey] = fovValue;
-      });
-
-      setGameFovs(newGameFovs);
     }
 
     drawCanvas();
 
   }, [
+    viewMode,
     distanceToScreen,
     screenSize,
     aspectRatioA,
@@ -1311,6 +1465,9 @@ const Home: NextPage = () => {
     curvature,
     isTripleMonitor,
     tripleMonitorAngle,
+    monitorHeightOffset,
+    applyMonitorTilt,
+    fovMetrics,
     resolutionW,
     language,
     canvasCssWidth,
@@ -1347,12 +1504,13 @@ const Home: NextPage = () => {
 
   // 画布显示宽度变化（旋转屏幕、缩放窗口）时重绘，让字号跟着调整
   useEffect(() => {
+    if (viewMode !== '2d') return;
     const canvasEl = canvas.current;
     if (!canvasEl) return;
     const observer = new ResizeObserver(() => setCanvasCssWidth(canvasEl.clientWidth));
     observer.observe(canvasEl);
     return () => observer.disconnect();
-  }, []);
+  }, [viewMode]);
 
   // 拖动分割线：拖的过程中直接改 CSS 变量，不走 React 重渲染（一秒 60 次太浪费），
   // 松手时才把最终比例写回 state 持久化。
@@ -1421,7 +1579,7 @@ const Home: NextPage = () => {
     const evaluate = () => {
       frame = 0;
       const doc = document.documentElement;
-      const canvasBottom = canvas.current?.getBoundingClientRect().bottom ?? Infinity;
+      const canvasBottom = previewContainerRef.current?.getBoundingClientRect().bottom ?? Infinity;
       // 画布完全滚出视野 = 到了宽屏上本该放选项的位置
       const scrolledPastCanvas = canvasBottom <= 0;
       const atPageBottom =
@@ -1460,11 +1618,17 @@ const Home: NextPage = () => {
   }, [isOverlayLayout]);
 
   const handleExportCanvasAsImage = () => {
-    const canvas = document.getElementById('fov-preview') as HTMLCanvasElement;
-    const dataURL = canvas.toDataURL('image/jpeg');
+    let dataURL: string | null = null;
+    if (viewMode === '3d') {
+      dataURL = fov3dRef.current?.exportImage() ?? null;
+    } else {
+      const canvasEl = document.getElementById('fov-preview') as HTMLCanvasElement | null;
+      dataURL = canvasEl ? canvasEl.toDataURL('image/jpeg') : null;
+    }
+    if (!dataURL) return;
     const a = document.createElement('a');
     a.href = dataURL;
-    a.download = `fov-preview-${screenSize}${isTripleMonitor ? "x3" : ""}-${tripleMonitorAngle}.jpeg`;
+    a.download = `fov-preview-${viewMode}-${screenSize}${isTripleMonitor ? "x3" : ""}-${tripleMonitorAngle}.jpeg`;
     a.click();
   }
 
@@ -1673,15 +1837,65 @@ const Home: NextPage = () => {
 
         <div
           ref={bodyRef}
-          className={`${styles.body}${isSplitShell ? ` ${styles.bodySplit}` : ''}${layoutMode === 'split' ? ` ${styles.bodySplitVertical}` : ''}`}
+          className={`${styles.body}${viewMode === '3d' ? ` ${styles.body3d}` : ''}${isSplitShell ? ` ${styles.bodySplit}` : ''}${layoutMode === 'split' ? ` ${styles.bodySplitVertical}` : ''}`}
           style={{ ['--split-ratio' as any]: splitRatio }}
         >
-          <div className={styles.display}>
+          <div className={`${styles.display}${viewMode === '3d' ? ` ${styles.display3d}` : ''}`}>
             {isSplitShell && header}
-            <canvas id="fov-preview" className={styles.canvas} ref={canvas} width={CANVAS_WIDTH} height={CANVAS_HEIGHT}></canvas>
-            <div className={styles.gameFovData}>
+            <div ref={previewContainerRef} className={`${styles.previewContainer}${viewMode === '3d' ? ` ${styles.previewContainer3d}` : ''}`}>
+              <div className={styles.viewModeSwitch} role="tablist" aria-label="View Mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === '3d'}
+                  className={`${styles.viewModeBtn}${viewMode === '3d' ? ` ${styles.viewModeBtnActive}` : ''}`}
+                  onClick={() => setViewMode('3d')}
+                >
+                  {t("view3d")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === '2d'}
+                  className={`${styles.viewModeBtn}${viewMode === '2d' ? ` ${styles.viewModeBtnActive}` : ''}`}
+                  onClick={() => setViewMode('2d')}
+                >
+                  {t("view2d")}
+                </button>
+              </div>
+              {viewMode === '3d' ? (
+                <Fov3DCanvas
+                  ref={fov3dRef}
+                  params={{
+                    distanceToScreen,
+                    screenSize,
+                    aspectRatioA: Number(aspectRatioA) || 16,
+                    aspectRatioB: Number(aspectRatioB) || 9,
+                    curvature,
+                    isTripleMonitor,
+                    tripleMonitorAngle,
+                    monitorHeightOffset,
+                    applyMonitorTilt,
+                    recommendedTiltDeg: fovMetrics.recommendedTiltDeg,
+                    resolutionW,
+                    resolutionH,
+                    vFovDeg: fovMetrics.verticalAngleNum,
+                    hFovDeg: fovMetrics.horizontalTripleAngleNum,
+                    ppd: fovMetrics.ppd,
+                  }}
+                />
+              ) : (
+                <canvas id="fov-preview" className={styles.canvas} ref={canvas} width={CANVAS_WIDTH} height={CANVAS_HEIGHT}></canvas>
+              )}
+            </div>
+            <div className={`${styles.gameFovData}${viewMode === '3d' ? ` ${styles.gameFovData3d}` : ''}`}>
               {t("horizontalFov")} {gameFovs.hFov}°<br />
               {t("verticalFov")} {gameFovs.vFov}°<br />
+              {monitorHeightOffset !== 0 && (
+                <>
+                  {t("recommendedTilt")}: {fovMetrics.recommendedTiltDeg > 0 ? '+' : ''}{fovMetrics.recommendedTiltDeg.toFixed(1)}°<br />
+                </>
+              )}
               <div style={{ marginTop: '0px', width: '100%', }}>
                 <Input
                   placeholder={t("search_games")}
@@ -1744,7 +1958,32 @@ const Home: NextPage = () => {
               />
             </Form.Item>
 
-            <Form.Item label={`${t("tripleMonitorAngle")}: ${tripleMonitorAngle}`}>
+            <Form.Item
+              label={
+                <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span>{`${t("tripleMonitorAngle")}: ${tripleMonitorAngle}°`}</span>
+                  {(() => {
+                    const optimalRaw = fovMetrics.horizontalSingleAngleNum;
+                    const optimalClamped = Math.min(
+                      MAX_TRIPLE_MONITOR_ANGLE,
+                      Math.max(MIN_TRIPLE_MONITOR_ANGLE, Math.round(optimalRaw)),
+                    );
+                    const isAtOptimal = isTripleMonitor && tripleMonitorAngle === optimalClamped;
+                    return (
+                      <button
+                        type="button"
+                        disabled={!isTripleMonitor}
+                        className={`${styles.optimalAngleBtn}${isAtOptimal ? ` ${styles.optimalAngleBtnActive}` : ''}`}
+                        onClick={() => setTripleMonitorAngle(optimalClamped)}
+                        title={`${t("optimalTripleAngle")}: ${optimalRaw.toFixed(1)}°`}
+                      >
+                        ● {t("optimalTripleAngle")} {Math.round(optimalRaw)}°
+                      </button>
+                    );
+                  })()}
+                </span>
+              }
+            >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Button
                   disabled={!isTripleMonitor || tripleMonitorAngle <= MIN_TRIPLE_MONITOR_ANGLE}
@@ -1754,7 +1993,7 @@ const Home: NextPage = () => {
                 >
                   -
                 </Button>
-                <div style={{ flex: 1 }}>
+                <div className={styles.sliderWithMarker}>
                   <Slider
                     disabled={!isTripleMonitor}
                     value={tripleMonitorAngle}
@@ -1763,6 +2002,33 @@ const Home: NextPage = () => {
                     popover
                     onChange={(e) => setTripleMonitorAngle(e as number)}
                   />
+                  {(() => {
+                    const optimalRaw = fovMetrics.horizontalSingleAngleNum;
+                    const optimalClamped = Math.min(
+                      MAX_TRIPLE_MONITOR_ANGLE,
+                      Math.max(MIN_TRIPLE_MONITOR_ANGLE, optimalRaw),
+                    );
+                    const pct =
+                      ((optimalClamped - MIN_TRIPLE_MONITOR_ANGLE) /
+                        (MAX_TRIPLE_MONITOR_ANGLE - MIN_TRIPLE_MONITOR_ANGLE)) *
+                      100;
+                    return (
+                      <div className={styles.sliderMarkerTrack}>
+                        <button
+                          type="button"
+                          disabled={!isTripleMonitor}
+                          aria-label={`${t("optimalTripleAngle")}: ${Math.round(optimalRaw)}°`}
+                          title={`${t("optimalTripleAngle")}: ${optimalRaw.toFixed(1)}°`}
+                          className={`${styles.sliderOptimalDot}${!isTripleMonitor ? ` ${styles.sliderOptimalDotDisabled}` : ''}`}
+                          style={{ left: `${pct}%` }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTripleMonitorAngle(Math.round(optimalClamped));
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
                 <Button
                   disabled={!isTripleMonitor || tripleMonitorAngle >= MAX_TRIPLE_MONITOR_ANGLE}
@@ -1804,6 +2070,59 @@ const Home: NextPage = () => {
                 >
                   +
                 </Button>
+              </div>
+            </Form.Item>
+
+            <Form.Item label={`${t("monitorHeightOffset")}: ${monitorHeightOffset > 0 ? '+' : ''}${monitorHeightOffset} ${t("cm")}`}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Button
+                  disabled={monitorHeightOffset <= MIN_MONITOR_HEIGHT_OFFSET}
+                  size="small"
+                  fill="outline"
+                  onClick={() => setMonitorHeightOffset(Math.max(MIN_MONITOR_HEIGHT_OFFSET, monitorHeightOffset - 1))}
+                >
+                  -
+                </Button>
+                <div style={{ flex: 1 }}>
+                  <Slider
+                    value={monitorHeightOffset}
+                    min={MIN_MONITOR_HEIGHT_OFFSET}
+                    max={MAX_MONITOR_HEIGHT_OFFSET}
+                    popover={(value) => `${value > 0 ? '+' : ''}${value} cm`}
+                    onChange={(e) => setMonitorHeightOffset(e as number)}
+                  />
+                </div>
+                <Button
+                  disabled={monitorHeightOffset >= MAX_MONITOR_HEIGHT_OFFSET}
+                  size="small"
+                  fill="outline"
+                  onClick={() => setMonitorHeightOffset(Math.min(MAX_MONITOR_HEIGHT_OFFSET, monitorHeightOffset + 1))}
+                >
+                  +
+                </Button>
+              </div>
+              <div style={{ marginTop: '6px', fontSize: '12px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div>
+                  {t("recommendedTilt")}:{' '}
+                  <strong style={{ color: '#1677ff' }}>
+                    {fovMetrics.recommendedTiltDeg > 0 ? '+' : ''}
+                    {fovMetrics.recommendedTiltDeg.toFixed(1)}°
+                  </strong>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={applyMonitorTilt}
+                    onChange={(e) => setApplyMonitorTilt(e.target.checked)}
+                    style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+                  />
+                  <span>{t("applyMonitorTilt")}</span>
+                </label>
+                {isTripleMonitor && Math.abs(fovMetrics.recommendedTiltDeg) > 6 && (
+                  <div style={{ color: '#d97706', fontSize: '11px', lineHeight: '1.45' }}>
+                    {t("tripleTiltHint")}
+                  </div>
+                )}
               </div>
             </Form.Item>
             <Form.Item label={`${t("screenSize")}: ${screenSize} ${t("inch")}`}>
