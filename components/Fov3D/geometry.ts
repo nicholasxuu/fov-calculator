@@ -15,6 +15,7 @@ export interface Fov3DParams {
   resolutionH: number;
   vFovDeg: number;
   hFovDeg: number;
+  singleHFovDeg: number;
   ppd: number;
 }
 

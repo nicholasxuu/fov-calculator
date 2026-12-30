@@ -126,6 +126,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const [showFovLines, setShowFovLines] = useState<boolean>(true);
     const [isPlaying, setIsPlaying] = useState<boolean>(true);
     const [driverHFov, setDriverHFov] = useState<number>(DEFAULT_DRIVER_HFOV);
+    const [wheelbaseColliding, setWheelbaseColliding] = useState<boolean>(false);
     const wbDropdownRef = useRef<HTMLDivElement>(null);
     const wbMenuRef = useRef<HTMLDivElement>(null);
     const wbScrollTopRef = useRef<number>(0);
@@ -177,6 +178,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       const eyeH = roomCtrl.getEyeHeight();
 
       if (preset === 'driver') {
+        roomCtrl.setDimensionMode('none');
         // Sit right at the driver's physical eyes!
         // Three.js viewport camera uses the user's chosen horizontal FOV (default 110°),
         // while the racing game on the monitors stays strictly 1:1 locked to physical monitor FOV.
@@ -209,6 +211,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
         roomCtrl.headGroup.visible = true;
         roomCtrl.fovLinesGroup.visible = showFovLinesRef.current;
+        roomCtrl.setDimensionMode(
+          preset === 'top' ? 'top' : preset === 'side' ? 'side' : 'none',
+        );
 
         if (preset === 'orbit') {
           camera.position.set(
@@ -218,13 +223,13 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
           );
           controls.target.set(0, 0.66, -distM * 0.42);
         } else if (preset === 'top') {
-          const topHeight = Math.max(2.6, radius * 2.45) * portraitZoom;
-          camera.position.set(0, topHeight, -distM * 0.35 + 0.05);
-          controls.target.set(0, 0.55, -distM * 0.4);
+          const topHeight = Math.max(2.9, radius * 2.65) * portraitZoom;
+          camera.position.set(0, topHeight, -distM * 0.42 + 0.05);
+          controls.target.set(0, 0.55, -distM * 0.45);
         } else if (preset === 'side') {
-          const sideDist = Math.max(2.3, radius * 2.2) * portraitZoom;
-          camera.position.set(sideDist, 0.78, center.z);
-          controls.target.set(0, 0.66, center.z);
+          const sideDist = Math.max(2.55, radius * 2.38) * portraitZoom;
+          camera.position.set(sideDist, 0.78, center.z - 0.12);
+          controls.target.set(0, 0.66, center.z - 0.12);
         }
       }
 
@@ -316,6 +321,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       roomCtrl.updateRigPosture(rigPosture);
       roomCtrl.updateWheelbase(wheelbaseId);
       const initialBounds = roomCtrl.updateMonitors(paramsRef.current);
+      setWheelbaseColliding(initialBounds.wheelbaseColliding);
       boundsRef.current = {
         center: initialBounds.boundingCenter,
         radius: initialBounds.boundingRadius,
@@ -405,6 +411,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
       const b = roomCtrl.updateMonitors(params);
+      setWheelbaseColliding(b.wheelbaseColliding);
       boundsRef.current = {
         center: b.boundingCenter,
         radius: b.boundingRadius,
@@ -427,6 +434,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       params.resolutionH,
       params.vFovDeg,
       params.hFovDeg,
+      params.singleHFovDeg,
       params.ppd,
     ]);
 
@@ -459,7 +467,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       writeStoredValue(STORAGE_KEY_WHEELBASE, wheelbaseId);
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
-      roomCtrl.updateWheelbase(wheelbaseId);
+      setWheelbaseColliding(roomCtrl.updateWheelbase(wheelbaseId));
     }, [wheelbaseId]);
 
     // Sync selected rig seating posture (Rally / GT3 / Formula)
@@ -468,6 +476,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       if (!roomCtrl) return;
       const b = roomCtrl.updateRigPosture(rigPosture);
       if (b) {
+        setWheelbaseColliding(b.wheelbaseColliding);
         boundsRef.current = {
           center: b.boundingCenter,
           radius: b.boundingRadius,
@@ -573,7 +582,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             >
               <button
                 type="button"
-                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wbMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}`}
+                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wbMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}${wheelbaseColliding ? ` ${styles.wbTriggerBtnWarn}` : ''}`}
                 onClick={() => setWbMenuOpen((open) => !open)}
                 aria-expanded={wbMenuOpen}
                 aria-haspopup="listbox"
@@ -583,6 +592,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                 <span className={styles.wbTriggerMeta}>
                   {t('wheelbaseTail')} {activeWbTailCm.toFixed(0)}cm
                 </span>
+                {wheelbaseColliding && (
+                  <span className={styles.wbCollisionTag}>⚠ {t('wheelbaseCollisionShort')}</span>
+                )}
                 <span className={styles.wbChevron}>{wbMenuOpen ? '▴' : '▾'}</span>
               </button>
 

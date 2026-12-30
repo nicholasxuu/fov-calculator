@@ -1890,6 +1890,7 @@ const Home: NextPage = () => {
                     resolutionH,
                     vFovDeg: fovMetrics.verticalAngleNum,
                     hFovDeg: fovMetrics.horizontalTripleAngleNum,
+                    singleHFovDeg: fovMetrics.horizontalSingleAngleNum,
                     ppd: fovMetrics.ppd,
                   }}
                 />

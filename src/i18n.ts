@@ -97,6 +97,7 @@ i18n
           optimalTripleAngle: "Optimal",
           wheelbaseLabel: "Wheelbase",
           wheelbaseTail: "Tail",
+          wheelbaseCollisionShort: "Overlap",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
@@ -166,6 +167,7 @@ i18n
           optimalTripleAngle: "理论最佳",
           wheelbaseLabel: "基座型号",
           wheelbaseTail: "尾距",
+          wheelbaseCollisionShort: "干涉",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.cn };
           }, {}),
@@ -235,6 +237,7 @@ i18n
           optimalTripleAngle: "Optimal",
           wheelbaseLabel: "Wheelbase",
           wheelbaseTail: "Tail",
+          wheelbaseCollisionShort: "Overlap",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
@@ -304,6 +307,7 @@ i18n
           optimalTripleAngle: "Optimal",
           wheelbaseLabel: "Wheelbase",
           wheelbaseTail: "Tail",
+          wheelbaseCollisionShort: "Overlap",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
@@ -373,6 +377,7 @@ i18n
           optimalTripleAngle: "Optimal",
           wheelbaseLabel: "Wheelbase",
           wheelbaseTail: "Tail",
+          wheelbaseCollisionShort: "Overlap",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
@@ -442,6 +447,7 @@ i18n
           optimalTripleAngle: "Optimal",
           wheelbaseLabel: "Wheelbase",
           wheelbaseTail: "Tail",
+          wheelbaseCollisionShort: "Overlap",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
@@ -511,6 +517,7 @@ i18n
           optimalTripleAngle: "理論最適",
           wheelbaseLabel: "ホイールベース",
           wheelbaseTail: "後端",
+          wheelbaseCollisionShort: "干渉",
           ...Object.entries(gameTranslations).reduce((acc, [key, value]) => {
             return { ...acc, [key]: value.en };
           }, {}),
