@@ -1,4 +1,5 @@
 import dynamic from 'next/dynamic'
+import Link from 'next/link'
 
 import type { NextPage } from 'next'
 import Head from 'next/head'
@@ -1688,6 +1689,13 @@ const Home: NextPage = () => {
             chunks from the calculator page. A bare <a> keeps the two independent.
             Wearing antd-mobile's own global button classes so it matches the two
             real Buttons beside it exactly, at no extra CSS cost. */}
+        <Link
+          href="/rig-designer"
+          prefetch={false}
+          className={`adm-button adm-button-primary adm-button-fill-outline ${styles.guidesLink}`}
+        >
+          {t("rigDesigner")}
+        </Link>
         <a
           className={`adm-button adm-button-primary adm-button-fill-outline ${styles.guidesLink}`}
           href={language === 'cn' ? '/zh/guide' : '/guide'}

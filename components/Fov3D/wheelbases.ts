@@ -345,6 +345,8 @@ export function buildWheelbaseAndDeckGroup(
   },
   wheelOffsetY: number = WHEEL_RIM_OFFSET_Y,
   wheelTiltRad: number = WHEEL_TILT_RAD,
+  includeRigDeck = true,
+  steerAngleRad = 0,
 ): THREE.Group {
   const root = new THREE.Group();
   const { aluMat, darkMetalMat, shellMat, accentMat } = materials;
@@ -384,64 +386,71 @@ export function buildWheelbaseAndDeckGroup(
   });
 
   // === Adaptive Wheel Deck Uprights & Crossbar seated flush beneath this wheelbase ===
-  const cosT = Math.cos(wheelTiltRad);
-  const sinT = Math.sin(wheelTiltRad);
-  // Bottom center of motor body in assembly-local space is (0, bodyOffsetY - bodyH/2, bodyCenterZ)
-  const localBottomY = bodyOffsetY - bodyH / 2;
-  const worldBottomY = wheelRimY + localBottomY * cosT - bodyCenterZ * sinT;
-  const worldBottomZ = WHEEL_RIM_Z + localBottomY * sinT + bodyCenterZ * cosT;
+  if (includeRigDeck) {
+    const cosT = Math.cos(wheelTiltRad);
+    const sinT = Math.sin(wheelTiltRad);
+    // Bottom center of motor body in assembly-local space is (0, bodyOffsetY - bodyH/2, bodyCenterZ)
+    const localBottomY = bodyOffsetY - bodyH / 2;
+    const worldBottomY = wheelRimY + localBottomY * cosT - bodyCenterZ * sinT;
+    const worldBottomZ = WHEEL_RIM_Z + localBottomY * sinT + bodyCenterZ * cosT;
 
-  const crossbarThickness = 0.036;
-  const wheelDeckY = Math.max(worldBottomY - (crossbarThickness / 2) * cosT, 0.22);
-  const wheelDeckZ = worldBottomZ - (crossbarThickness / 2) * sinT;
-  const uprightBottom = 0.095; // sits flush on top of the low-profile 8020 side rails
-  const uprightH = Math.max(wheelDeckY - uprightBottom, 0.12);
+    const crossbarThickness = 0.036;
+    const wheelDeckY = Math.max(worldBottomY - (crossbarThickness / 2) * cosT, 0.22);
+    const wheelDeckZ = worldBottomZ - (crossbarThickness / 2) * sinT;
+    const uprightBottom = 0.095; // sits flush on top of the low-profile 8020 side rails
+    const uprightH = Math.max(wheelDeckY - uprightBottom, 0.12);
 
-  for (const sx of [-0.255, 0.255]) {
-    const upright = new THREE.Mesh(new THREE.BoxGeometry(0.045, uprightH, 0.05), aluMat);
-    upright.position.set(sx, uprightBottom + uprightH / 2, wheelDeckZ);
-    upright.castShadow = true;
-    root.add(upright);
+    for (const sx of [-0.255, 0.255]) {
+      const upright = new THREE.Mesh(new THREE.BoxGeometry(0.045, uprightH, 0.05), aluMat);
+      upright.position.set(sx, uprightBottom + uprightH / 2, wheelDeckZ);
+      upright.castShadow = true;
+      root.add(upright);
+    }
+    const crossbarDepth = Math.min(Math.max(bodyL * 0.65, 0.11), 0.18);
+    const wheelCrossbar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, crossbarThickness, crossbarDepth),
+      darkMetalMat,
+    );
+    wheelCrossbar.position.set(0, wheelDeckY, wheelDeckZ);
+    wheelCrossbar.rotation.x = wheelTiltRad;
+    wheelCrossbar.castShadow = true;
+    root.add(wheelCrossbar);
   }
-  const crossbarDepth = Math.min(Math.max(bodyL * 0.65, 0.11), 0.18);
-  const wheelCrossbar = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, crossbarThickness, crossbarDepth),
-    darkMetalMat,
-  );
-  wheelCrossbar.position.set(0, wheelDeckY, wheelDeckZ);
-  wheelCrossbar.rotation.x = wheelTiltRad;
-  wheelCrossbar.castShadow = true;
-  root.add(wheelCrossbar);
 
   // === Steering Wheel + Wheelbase Sub-Assembly ===
   const assembly = new THREE.Group();
-  assembly.position.set(0, wheelRimY, WHEEL_RIM_Z);
-  assembly.rotation.x = wheelTiltRad;
+  assembly.position.set(0, includeRigDeck ? wheelRimY : 0, includeRigDeck ? WHEEL_RIM_Z : 0);
+  assembly.rotation.x = includeRigDeck ? wheelTiltRad : 0;
   root.add(assembly);
 
-  // 320 mm outer diameter physical GT steering wheel
+  // 320 mm outer diameter physical GT steering wheel (rotatable around shaft axis!)
+  const wheelRimGroup = new THREE.Group();
+  wheelRimGroup.name = 'steeringWheelRim';
+  wheelRimGroup.rotation.z = -steerAngleRad;
+  assembly.add(wheelRimGroup);
+
   const physRim = new THREE.Mesh(new THREE.TorusGeometry(0.144, 0.016, 14, 36), shellMat);
   physRim.castShadow = true;
-  assembly.add(physRim);
+  wheelRimGroup.add(physRim);
 
   const physTopStripe = new THREE.Mesh(
     new THREE.TorusGeometry(0.144, 0.0172, 10, 8, 0.17),
     accentMat,
   );
   physTopStripe.rotation.z = Math.PI / 2 - 0.085;
-  assembly.add(physTopStripe);
+  wheelRimGroup.add(physTopStripe);
 
   const physHub = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.036, 18), darkMetalMat);
   physHub.rotation.x = Math.PI / 2;
-  assembly.add(physHub);
+  wheelRimGroup.add(physHub);
 
   const physSpokeH = new THREE.Mesh(new THREE.BoxGeometry(0.272, 0.032, 0.016), darkMetalMat);
   physSpokeH.position.set(0, -0.008, -0.005);
-  assembly.add(physSpokeH);
+  wheelRimGroup.add(physSpokeH);
 
   const physSpokeV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.136, 0.016), darkMetalMat);
   physSpokeV.position.set(0, -0.068, -0.005);
-  assembly.add(physSpokeV);
+  wheelRimGroup.add(physSpokeV);
 
   // === Front Shaft, Quick Release & Wheelbase Housing Sub-Group ===
   // Grouped separately from the steering wheel rim & rig deck so monitor collision
