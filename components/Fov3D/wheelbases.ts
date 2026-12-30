@@ -345,6 +345,8 @@ export function buildWheelbaseAndDeckGroup(
   },
   wheelOffsetY: number = WHEEL_RIM_OFFSET_Y,
   wheelTiltRad: number = WHEEL_TILT_RAD,
+  includeRigDeck = true,
+  steerAngleRad = 0,
 ): THREE.Group {
   const root = new THREE.Group();
   const { aluMat, darkMetalMat, shellMat, accentMat } = materials;
@@ -384,66 +386,80 @@ export function buildWheelbaseAndDeckGroup(
   });
 
   // === Adaptive Wheel Deck Uprights & Crossbar seated flush beneath this wheelbase ===
-  const cosT = Math.cos(wheelTiltRad);
-  const sinT = Math.sin(wheelTiltRad);
-  // Bottom center of motor body in assembly-local space is (0, bodyOffsetY - bodyH/2, bodyCenterZ)
-  const localBottomY = bodyOffsetY - bodyH / 2;
-  const worldBottomY = wheelRimY + localBottomY * cosT - bodyCenterZ * sinT;
-  const worldBottomZ = WHEEL_RIM_Z + localBottomY * sinT + bodyCenterZ * cosT;
+  if (includeRigDeck) {
+    const cosT = Math.cos(wheelTiltRad);
+    const sinT = Math.sin(wheelTiltRad);
+    // Bottom center of motor body in assembly-local space is (0, bodyOffsetY - bodyH/2, bodyCenterZ)
+    const localBottomY = bodyOffsetY - bodyH / 2;
+    const worldBottomY = wheelRimY + localBottomY * cosT - bodyCenterZ * sinT;
+    const worldBottomZ = WHEEL_RIM_Z + localBottomY * sinT + bodyCenterZ * cosT;
 
-  const crossbarThickness = 0.036;
-  const wheelDeckY = Math.max(worldBottomY - (crossbarThickness / 2) * cosT, 0.22);
-  const wheelDeckZ = worldBottomZ - (crossbarThickness / 2) * sinT;
-  const uprightBottom = 0.095; // sits flush on top of the low-profile 8020 side rails
-  const uprightH = Math.max(wheelDeckY - uprightBottom, 0.12);
+    const crossbarThickness = 0.036;
+    const wheelDeckY = Math.max(worldBottomY - (crossbarThickness / 2) * cosT, 0.22);
+    const wheelDeckZ = worldBottomZ - (crossbarThickness / 2) * sinT;
+    const uprightBottom = 0.095; // sits flush on top of the low-profile 8020 side rails
+    const uprightH = Math.max(wheelDeckY - uprightBottom, 0.12);
 
-  for (const sx of [-0.255, 0.255]) {
-    const upright = new THREE.Mesh(new THREE.BoxGeometry(0.045, uprightH, 0.05), aluMat);
-    upright.position.set(sx, uprightBottom + uprightH / 2, wheelDeckZ);
-    upright.castShadow = true;
-    root.add(upright);
+    for (const sx of [-0.255, 0.255]) {
+      const upright = new THREE.Mesh(new THREE.BoxGeometry(0.045, uprightH, 0.05), aluMat);
+      upright.position.set(sx, uprightBottom + uprightH / 2, wheelDeckZ);
+      upright.castShadow = true;
+      root.add(upright);
+    }
+    const crossbarDepth = Math.min(Math.max(bodyL * 0.65, 0.11), 0.18);
+    const wheelCrossbar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, crossbarThickness, crossbarDepth),
+      darkMetalMat,
+    );
+    wheelCrossbar.position.set(0, wheelDeckY, wheelDeckZ);
+    wheelCrossbar.rotation.x = wheelTiltRad;
+    wheelCrossbar.castShadow = true;
+    root.add(wheelCrossbar);
   }
-  const crossbarDepth = Math.min(Math.max(bodyL * 0.65, 0.11), 0.18);
-  const wheelCrossbar = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, crossbarThickness, crossbarDepth),
-    darkMetalMat,
-  );
-  wheelCrossbar.position.set(0, wheelDeckY, wheelDeckZ);
-  wheelCrossbar.rotation.x = wheelTiltRad;
-  wheelCrossbar.castShadow = true;
-  root.add(wheelCrossbar);
 
   // === Steering Wheel + Wheelbase Sub-Assembly ===
   const assembly = new THREE.Group();
-  assembly.position.set(0, wheelRimY, WHEEL_RIM_Z);
-  assembly.rotation.x = wheelTiltRad;
+  assembly.position.set(0, includeRigDeck ? wheelRimY : 0, includeRigDeck ? WHEEL_RIM_Z : 0);
+  assembly.rotation.x = includeRigDeck ? wheelTiltRad : 0;
   root.add(assembly);
 
-  // 320 mm outer diameter physical GT steering wheel
+  // 320 mm outer diameter physical GT steering wheel (rotatable around shaft axis!)
+  const wheelRimGroup = new THREE.Group();
+  wheelRimGroup.name = 'steeringWheelRim';
+  wheelRimGroup.rotation.z = -steerAngleRad;
+  assembly.add(wheelRimGroup);
+
   const physRim = new THREE.Mesh(new THREE.TorusGeometry(0.144, 0.016, 14, 36), shellMat);
   physRim.castShadow = true;
-  assembly.add(physRim);
+  wheelRimGroup.add(physRim);
 
   const physTopStripe = new THREE.Mesh(
     new THREE.TorusGeometry(0.144, 0.0172, 10, 8, 0.17),
     accentMat,
   );
   physTopStripe.rotation.z = Math.PI / 2 - 0.085;
-  assembly.add(physTopStripe);
+  wheelRimGroup.add(physTopStripe);
 
   const physHub = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.036, 18), darkMetalMat);
   physHub.rotation.x = Math.PI / 2;
-  assembly.add(physHub);
+  wheelRimGroup.add(physHub);
 
   const physSpokeH = new THREE.Mesh(new THREE.BoxGeometry(0.272, 0.032, 0.016), darkMetalMat);
   physSpokeH.position.set(0, -0.008, -0.005);
-  assembly.add(physSpokeH);
+  wheelRimGroup.add(physSpokeH);
 
   const physSpokeV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.136, 0.016), darkMetalMat);
   physSpokeV.position.set(0, -0.068, -0.005);
-  assembly.add(physSpokeV);
+  wheelRimGroup.add(physSpokeV);
 
-  // === Front Shaft & Quick Release ===
+  // === Front Shaft, Quick Release & Wheelbase Housing Sub-Group ===
+  // Grouped separately from the steering wheel rim & rig deck so monitor collision
+  // warning turns ONLY the wheelbase body + shaft translucent red.
+  const wbBodyGroup = new THREE.Group();
+  wbBodyGroup.name = 'wheelbaseBody';
+  wbBodyGroup.userData.isWheelbaseBody = true;
+  assembly.add(wbBodyGroup);
+
   const qrLen = Math.min(shaftL * 0.65, 0.048);
   const qrCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.031, 0.033, qrLen, 20),
@@ -452,7 +468,7 @@ export function buildWheelbaseAndDeckGroup(
   qrCollar.rotation.x = Math.PI / 2;
   qrCollar.position.set(0, 0, -(WHEEL_DISH_M + qrLen / 2));
   qrCollar.castShadow = true;
-  assembly.add(qrCollar);
+  wbBodyGroup.add(qrCollar);
 
   const qrAccentRing = new THREE.Mesh(
     new THREE.CylinderGeometry(0.0345, 0.0345, 0.009, 20),
@@ -460,7 +476,7 @@ export function buildWheelbaseAndDeckGroup(
   );
   qrAccentRing.rotation.x = Math.PI / 2;
   qrAccentRing.position.set(0, 0, -(WHEEL_DISH_M + qrLen * 0.35));
-  assembly.add(qrAccentRing);
+  wbBodyGroup.add(qrAccentRing);
 
   const innerShaftLen = Math.max(shaftL - qrLen, 0.014);
   const innerShaft = new THREE.Mesh(
@@ -469,7 +485,7 @@ export function buildWheelbaseAndDeckGroup(
   );
   innerShaft.rotation.x = Math.PI / 2;
   innerShaft.position.set(0, 0, -(WHEEL_DISH_M + qrLen + innerShaftLen / 2));
-  assembly.add(innerShaft);
+  wbBodyGroup.add(innerShaft);
 
   // === Distinctive Wheelbase Housing by Brand/Model Style ===
   if (spec.style === 'simagic-alpha') {
@@ -478,34 +494,34 @@ export function buildWheelbaseAndDeckGroup(
     body.position.set(0, bodyOffsetY, bodyCenterZ);
     body.castShadow = true;
     body.receiveShadow = true;
-    assembly.add(body);
+    wbBodyGroup.add(body);
 
     const frontFlange = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW + 0.004, bodyH + 0.004, 0.012),
       shellMat,
     );
     frontFlange.position.set(0, bodyOffsetY, bodyFrontZ - 0.006);
-    assembly.add(frontFlange);
+    wbBodyGroup.add(frontFlange);
 
     const rearCap = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW - 0.004, bodyH - 0.004, 0.006),
       shellMat,
     );
     rearCap.position.set(0, bodyOffsetY, bodyRearZ);
-    assembly.add(rearCap);
+    wbBodyGroup.add(rearCap);
   } else if (spec.style === 'simagic-evo') {
     // Wider 130×110 sculpted EVO body with chamfered side cooling ribs & glowing front LED halo
     const body = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.94, bodyH, bodyL), darkMetalMat);
     body.position.set(0, bodyOffsetY, bodyCenterZ);
     body.castShadow = true;
     body.receiveShadow = true;
-    assembly.add(body);
+    wbBodyGroup.add(body);
 
     // Sculpted side wings reaching full 130 mm width
     const sideCore = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH * 0.72, bodyL * 0.92), gunmetalMat);
     sideCore.position.set(0, bodyOffsetY, bodyCenterZ);
     sideCore.castShadow = true;
-    assembly.add(sideCore);
+    wbBodyGroup.add(sideCore);
 
     // Signature EVO front illuminated bezel halo strip
     const ledStrip = new THREE.Mesh(
@@ -517,14 +533,14 @@ export function buildWheelbaseAndDeckGroup(
       }),
     );
     ledStrip.position.set(0, bodyOffsetY + bodyH * 0.42, bodyFrontZ + 0.002);
-    assembly.add(ledStrip);
+    wbBodyGroup.add(ledStrip);
 
     const rearCap = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW * 0.9, bodyH * 0.92, 0.006),
       shellMat,
     );
     rearCap.position.set(0, bodyOffsetY, bodyRearZ);
-    assembly.add(rearCap);
+    wbBodyGroup.add(rearCap);
   } else if (spec.style === 'moza-compact' || spec.style === 'moza-ultra') {
     // MOZA angular chamfered aluminum casing with top bevel & signature side accent
     const mainBody = new THREE.Mesh(
@@ -534,7 +550,7 @@ export function buildWheelbaseAndDeckGroup(
     mainBody.position.set(0, bodyOffsetY - bodyH * 0.04, bodyCenterZ);
     mainBody.castShadow = true;
     mainBody.receiveShadow = true;
-    assembly.add(mainBody);
+    wbBodyGroup.add(mainBody);
 
     // Upper beveled crown reaching full bodyH
     const crown = new THREE.Mesh(
@@ -543,7 +559,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     crown.position.set(0, bodyOffsetY + bodyH * 0.39, bodyCenterZ);
     crown.castShadow = true;
-    assembly.add(crown);
+    wbBodyGroup.add(crown);
 
     // Subtle side accent stripes
     for (const side of [-1, 1]) {
@@ -552,7 +568,7 @@ export function buildWheelbaseAndDeckGroup(
         brandAccentMat,
       );
       strip.position.set(side * (bodyW / 2 + 0.002), bodyOffsetY + bodyH * 0.14, bodyCenterZ);
-      assembly.add(strip);
+      wbBodyGroup.add(strip);
     }
   } else if (spec.style === 'conspit-ares') {
     // Conspit Ares faceted CNC body (150×134) with beveled corners & signature front plate
@@ -560,7 +576,7 @@ export function buildWheelbaseAndDeckGroup(
     core.position.set(0, bodyOffsetY, bodyCenterZ);
     core.castShadow = true;
     core.receiveShadow = true;
-    assembly.add(core);
+    wbBodyGroup.add(core);
 
     const wideBand = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW, bodyH * 0.76, bodyL * 0.95),
@@ -568,7 +584,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     wideBand.position.set(0, bodyOffsetY, bodyCenterZ);
     wideBand.castShadow = true;
-    assembly.add(wideBand);
+    wbBodyGroup.add(wideBand);
 
     // Top orange/accent chamfer bar
     const topAccent = new THREE.Mesh(
@@ -576,7 +592,7 @@ export function buildWheelbaseAndDeckGroup(
       brandAccentMat,
     );
     topAccent.position.set(0, bodyOffsetY + bodyH / 2 + 0.002, bodyCenterZ);
-    assembly.add(topAccent);
+    wbBodyGroup.add(topAccent);
   } else if (spec.style === 'fanatec-dd') {
     // Iconic Fanatec CSL DD / ClubSport DD+ horizontally finned black heatsink chassis!
     const innerCore = new THREE.Mesh(
@@ -586,7 +602,7 @@ export function buildWheelbaseAndDeckGroup(
     innerCore.position.set(0, bodyOffsetY, bodyCenterZ);
     innerCore.castShadow = true;
     innerCore.receiveShadow = true;
-    assembly.add(innerCore);
+    wbBodyGroup.add(innerCore);
 
     // Distinctive horizontal cooling fins spanning full 160 mm width
     const finCount = 6;
@@ -595,7 +611,7 @@ export function buildWheelbaseAndDeckGroup(
       const fin = new THREE.Mesh(new THREE.BoxGeometry(bodyW, 0.011, bodyL * 0.92), finMat);
       fin.position.set(0, fy, bodyCenterZ);
       fin.castShadow = true;
-      assembly.add(fin);
+      wbBodyGroup.add(fin);
     }
 
     // Front & rear sculpted endplates
@@ -604,7 +620,7 @@ export function buildWheelbaseAndDeckGroup(
       shellMat,
     );
     frontCap.position.set(0, bodyOffsetY, bodyFrontZ - 0.008);
-    assembly.add(frontCap);
+    wbBodyGroup.add(frontCap);
 
     // Top front Fanatec accent bar (blue for GT DD Pro/Extreme, red for ClubSport DD+)
     const topBar = new THREE.Mesh(
@@ -612,7 +628,7 @@ export function buildWheelbaseAndDeckGroup(
       brandAccentMat,
     );
     topBar.position.set(0, bodyOffsetY + bodyH * 0.45, bodyFrontZ - 0.008);
-    assembly.add(topBar);
+    wbBodyGroup.add(topBar);
   } else if (spec.style === 'thrustmaster-t598') {
     // Iconic Thrustmaster T598 tall Direct Axial Drive tower (280 L × 220 W × 265 H mm):
     // wide cockpit baseplate + tall pedestal neck + massive round axial-flux pancake drum + top Race Dash pod!
@@ -628,7 +644,7 @@ export function buildWheelbaseAndDeckGroup(
     plinth.position.set(0, bottomY + plinthH / 2, bodyCenterZ);
     plinth.castShadow = true;
     plinth.receiveShadow = true;
-    assembly.add(plinth);
+    wbBodyGroup.add(plinth);
 
     // Tall tapered structural pedestal rising from the plinth up to the axial-flux motor
     const neckH = bodyH * 0.48;
@@ -638,7 +654,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     neck.position.set(0, bottomY + plinthH + neckH / 2 - 0.005, bodyCenterZ - 0.01);
     neck.castShadow = true;
-    assembly.add(neck);
+    wbBodyGroup.add(neck);
 
     // Massive axial-flux motor drum centered around the steering shaft
     const drumRadius = 0.092;
@@ -649,7 +665,7 @@ export function buildWheelbaseAndDeckGroup(
     drum.rotation.x = Math.PI / 2;
     drum.position.set(0, 0.0, bodyCenterZ + 0.01);
     drum.castShadow = true;
-    assembly.add(drum);
+    wbBodyGroup.add(drum);
 
     // Sculpted side shroud cheek panels spanning full 220 mm width
     const sideShroud = new THREE.Mesh(
@@ -658,7 +674,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     sideShroud.position.set(0, -0.015, bodyCenterZ - 0.008);
     sideShroud.castShadow = true;
-    assembly.add(sideShroud);
+    wbBodyGroup.add(sideShroud);
 
     // Elevated top Race Dash screen cowl reaching full +100 mm above shaft centerline!
     const dashHoodH = 0.046;
@@ -670,7 +686,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     dashHood.position.set(0, topY - dashHoodH / 2, dashHoodFrontZ - dashHoodDepth / 2);
     dashHood.castShadow = true;
-    assembly.add(dashHood);
+    wbBodyGroup.add(dashHood);
 
     // Glowing Race Dash LCD display flush on upper front face of cowl
     const dashScreen = new THREE.Mesh(
@@ -678,7 +694,7 @@ export function buildWheelbaseAndDeckGroup(
       new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.7 }),
     );
     dashScreen.position.set(0, topY - dashHoodH / 2, dashHoodFrontZ + 0.002);
-    assembly.add(dashScreen);
+    wbBodyGroup.add(dashScreen);
 
     // Subtle red Thrustmaster side accent stripes
     for (const side of [-1, 1]) {
@@ -687,7 +703,7 @@ export function buildWheelbaseAndDeckGroup(
         brandAccentMat,
       );
       accent.position.set(side * (bodyW / 2 + 0.002), -0.01, bodyFrontZ - 0.03);
-      assembly.add(accent);
+      wbBodyGroup.add(accent);
     }
   } else if (spec.style === 'logitech-rs50') {
     // Compact modern rounded-bevel matte-black Logitech G RS50 housing (185×161×180)
@@ -695,7 +711,7 @@ export function buildWheelbaseAndDeckGroup(
     body.position.set(0, bodyOffsetY - bodyH * 0.04, bodyCenterZ);
     body.castShadow = true;
     body.receiveShadow = true;
-    assembly.add(body);
+    wbBodyGroup.add(body);
 
     const topBevel = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW * 0.82, bodyH * 0.18, bodyL * 0.88),
@@ -703,7 +719,7 @@ export function buildWheelbaseAndDeckGroup(
     );
     topBevel.position.set(0, bodyOffsetY + bodyH * 0.41, bodyCenterZ);
     topBevel.castShadow = true;
-    assembly.add(topBevel);
+    wbBodyGroup.add(topBevel);
 
     // Signature Logitech G cyan/blue accent line on front bezel
     const gAccent = new THREE.Mesh(
@@ -711,14 +727,14 @@ export function buildWheelbaseAndDeckGroup(
       new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0ea5e9, emissiveIntensity: 0.65 }),
     );
     gAccent.position.set(0, bodyOffsetY + bodyH * 0.36, bodyFrontZ + 0.002);
-    assembly.add(gAccent);
+    wbBodyGroup.add(gAccent);
   } else if (spec.style === 'simucube-3') {
     // Heavy-duty industrial precision Simucube 3 CNC square servo motor (135×135×303/323)
     const motor = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, bodyL), darkMetalMat);
     motor.position.set(0, bodyOffsetY, bodyCenterZ);
     motor.castShadow = true;
     motor.receiveShadow = true;
-    assembly.add(motor);
+    wbBodyGroup.add(motor);
 
     // Machined metallic front servo flange + Simucube orange accent collar
     const frontFlange = new THREE.Mesh(
@@ -727,22 +743,29 @@ export function buildWheelbaseAndDeckGroup(
     );
     frontFlange.position.set(0, bodyOffsetY, bodyFrontZ - 0.009);
     frontFlange.castShadow = true;
-    assembly.add(frontFlange);
+    wbBodyGroup.add(frontFlange);
 
     const orangeAccent = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW + 0.010, 0.010, 0.012),
       brandAccentMat,
     );
     orangeAccent.position.set(0, bodyOffsetY + bodyH * 0.44, bodyFrontZ - 0.022);
-    assembly.add(orangeAccent);
+    wbBodyGroup.add(orangeAccent);
 
     const rearEncoderCap = new THREE.Mesh(
       new THREE.BoxGeometry(bodyW * 0.92, bodyH * 0.92, 0.014),
       shellMat,
     );
     rearEncoderCap.position.set(0, bodyOffsetY, bodyRearZ - 0.004);
-    assembly.add(rearEncoderCap);
+    wbBodyGroup.add(rearEncoderCap);
   }
+
+  // Save each wheelbase mesh's original material so collision warning can toggle cleanly
+  wbBodyGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.userData.origMaterial = obj.material;
+    }
+  });
 
   return root;
 }

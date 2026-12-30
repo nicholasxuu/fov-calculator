@@ -49,3 +49,15 @@ will not show the calculator because it renders in the browser.
 
 The package command builds, checks asset paths for subdirectory hosting, and
 checks ZIP integrity. It requires the `zip` and `unzip` command-line tools.
+
+### Standalone Rig Designer package
+
+To package the 3090 / 4080 aluminum sim rig designer as a standalone ZIP whose
+`index.html` serves only the rig designer:
+
+```bash
+pnpm run package:rig-designer
+```
+
+Upload `build/rig-designer-toy.zip`. Its root contains `index.html`, `_next/`,
+and `favicon.ico`, with relative asset paths for subdirectory hosting.

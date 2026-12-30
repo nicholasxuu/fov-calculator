@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "test:export": "node --test scripts/check-export.mjs",
-    "package:html": "pnpm run build && pnpm run test:export && node scripts/package-html.mjs"
+    "package:html": "pnpm run build && pnpm run test:export && node scripts/package-html.mjs",
+    "package:rig-designer": "node scripts/package-rig-designer.mjs"
   },
   "dependencies": {
     "@next/third-parties": "^14.2.28",

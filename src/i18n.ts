@@ -56,6 +56,7 @@ i18n.use(initReactI18next).init({
         optimalTripleAngle: "理论最佳",
         wheelbaseLabel: "基座型号",
         wheelbaseTail: "尾距",
+        wheelbaseCollisionShort: "干涉",
         ...Object.entries(GameList).reduce((acc, [key, value]) => {
           return { ...acc, [`game_${key}`]: value.cn };
         }, {}),

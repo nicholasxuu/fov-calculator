@@ -1,11 +1,17 @@
 import * as THREE from 'three';
 import {
   Fov3DParams,
+  MonitorDimensionsMeters,
   computeMonitorDimensions,
   computeMonitorPanels,
   createMonitorHousingGeometry,
   createScreenSurfaceGeometry,
 } from './geometry';
+import {
+  buildSideDimensionsGroup,
+  buildTopDimensionsGroup,
+  disposeDimensionGroup,
+} from './dimensions';
 import {
   DEFAULT_RIG_POSTURE,
   RigPosture,
@@ -20,20 +26,26 @@ import {
   getWheelbaseSpec,
 } from './wheelbases';
 
+export type DimensionViewMode = 'none' | 'top' | 'side';
+
 export interface RoomSceneController {
   scene: THREE.Scene;
   headGroup: THREE.Group;
   fovLinesGroup: THREE.Group;
   screenMaterial: THREE.ShaderMaterial;
   getEyeHeight: () => number;
+  isWheelbaseColliding: () => boolean;
+  setDimensionMode: (mode: DimensionViewMode) => void;
   updateMonitors: (params: Fov3DParams) => {
     boundingCenter: THREE.Vector3;
     boundingRadius: number;
+    wheelbaseColliding: boolean;
   };
-  updateWheelbase: (wheelbaseId: WheelbaseId) => void;
+  updateWheelbase: (wheelbaseId: WheelbaseId) => boolean;
   updateRigPosture: (posture: RigPosture) => {
     boundingCenter: THREE.Vector3;
     boundingRadius: number;
+    wheelbaseColliding: boolean;
   } | null;
   dispose: () => void;
 }
@@ -210,8 +222,12 @@ export function createRoomScene(
   let currentRigPosture: RigPosture = DEFAULT_RIG_POSTURE;
   let currentWheelbaseId: WheelbaseId = DEFAULT_WHEELBASE_ID;
   let currentMonitorParams: Fov3DParams | null = null;
+  let currentDimensionMode: DimensionViewMode = 'none';
+  let wheelbaseColliding = false;
+  let activeMonitorPanels: { group: THREE.Group; dims: MonitorDimensionsMeters }[] = [];
 
   const getEyeHeight = () => getRigPostureSpec(currentRigPosture).eyeHeight;
+  const isWheelbaseColliding = () => wheelbaseColliding;
 
   // Crisp bright studio lighting for the white room
   const hemiLight = new THREE.HemisphereLight(0xffffff, 0xf1f5f9, 1.45);
@@ -256,6 +272,14 @@ export function createRoomScene(
   const fovLinesGroup = new THREE.Group();
   scene.add(fovLinesGroup);
 
+  const topDimensionsGroup = new THREE.Group();
+  topDimensionsGroup.visible = false;
+  scene.add(topDimensionsGroup);
+
+  const sideDimensionsGroup = new THREE.Group();
+  sideDimensionsGroup.visible = false;
+  scene.add(sideDimensionsGroup);
+
   // Shared materials
   const screenMaterial = createMonitorScreenMaterial(
     gameCubeTexture,
@@ -282,7 +306,23 @@ export function createRoomScene(
   const wbDarkMetalMat = new THREE.MeshStandardMaterial({ color: 0x22262f, roughness: 0.45, metalness: 0.55 });
   const wbShellMat = new THREE.MeshStandardMaterial({ color: 0x1b1e25, roughness: 0.35, metalness: 0.25 });
   const wbAccentMat = new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.45, metalness: 0.15 });
-  const sharedWbMaterials = new Set<THREE.Material>([wbAluMat, wbDarkMetalMat, wbShellMat, wbAccentMat]);
+  const wbCollisionMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0xdc2626,
+    emissiveIntensity: 0.42,
+    roughness: 0.35,
+    metalness: 0.12,
+    transparent: true,
+    opacity: 0.46,
+    depthWrite: false,
+  });
+  const sharedWbMaterials = new Set<THREE.Material>([
+    wbAluMat,
+    wbDarkMetalMat,
+    wbShellMat,
+    wbAccentMat,
+    wbCollisionMat,
+  ]);
 
   const disposeGroupFully = (group: THREE.Group, keepMaterials?: Set<THREE.Material>) => {
     while (group.children.length > 0) {
@@ -292,14 +332,118 @@ export function createRoomScene(
       child.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
           obj.geometry.dispose();
+          const candidates: THREE.Material[] = [];
           const list = Array.isArray(obj.material) ? obj.material : [obj.material];
-          list.forEach((m) => {
-            if (!keepMaterials || !keepMaterials.has(m)) localMats.add(m);
+          candidates.push(...list);
+          if (obj.userData?.origMaterial) {
+            const orig = Array.isArray(obj.userData.origMaterial)
+              ? obj.userData.origMaterial
+              : [obj.userData.origMaterial];
+            candidates.push(...orig);
+          }
+          candidates.forEach((m) => {
+            if (m && (!keepMaterials || !keepMaterials.has(m))) localMats.add(m);
           });
         }
       });
       localMats.forEach((m) => m.dispose());
     }
+  };
+
+  /**
+   * Tests exact 3D interference between the wheelbase (motor housing + front shaft)
+   * and every active monitor panel (flat, curved, tilted, single or triple) without
+   * altering the monitor. When overlapping, turns the wheelbase red & translucent.
+   */
+  const checkAndApplyWheelbaseCollision = (): boolean => {
+    const wbBody = wheelbaseGroup.getObjectByName('wheelbaseBody');
+    if (!wbBody || activeMonitorPanels.length === 0) {
+      wheelbaseColliding = false;
+      return false;
+    }
+
+    wheelbaseGroup.updateMatrixWorld(true);
+    monitorGroup.updateMatrixWorld(true);
+
+    const sampleLocal = new THREE.Vector3();
+    const sampleWorld = new THREE.Vector3();
+    const panelLocal = new THREE.Vector3();
+
+    const isPointInsideMonitor = (worldPt: THREE.Vector3): boolean => {
+      for (const panel of activeMonitorPanels) {
+        panelLocal.copy(worldPt);
+        panel.group.worldToLocal(panelLocal);
+        const { dims } = panel;
+        const halfW = dims.chordWidth / 2 + 0.011;
+        if (Math.abs(panelLocal.x) > halfW) continue;
+        if (panelLocal.y < -dims.height / 2 - 0.022 || panelLocal.y > dims.height / 2 + 0.011) {
+          continue;
+        }
+        let zFront = 0;
+        if (dims.curveRadius > 0) {
+          const R = dims.curveRadius;
+          const cosHalf = Math.cos(dims.curveAngle / 2);
+          const clampedX = Math.min(Math.abs(panelLocal.x), R * 0.999);
+          zFront = R * cosHalf - Math.sqrt(R * R - clampedX * clampedX);
+        }
+        // 3 mm kissing tolerance on front surface so exact flush touch (e.g. 69 cm) is not flagged
+        if (panelLocal.z <= zFront - 0.003 && panelLocal.z >= zFront - 0.028) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    let colliding = false;
+    wbBody.traverse((obj) => {
+      if (colliding || !(obj instanceof THREE.Mesh)) return;
+      if (!obj.geometry.boundingBox) {
+        obj.geometry.computeBoundingBox();
+      }
+      const bb = obj.geometry.boundingBox;
+      if (!bb) return;
+
+      const sizeX = bb.max.x - bb.min.x;
+      const sizeY = bb.max.y - bb.min.y;
+      const sizeZ = bb.max.z - bb.min.z;
+      // <= 1.2 cm grid spacing guarantees even a 2.5 cm thin monitor cannot slip between samples
+      const nx = Math.min(10, Math.max(2, Math.ceil(sizeX / 0.012) + 1));
+      const ny = Math.min(10, Math.max(2, Math.ceil(sizeY / 0.012) + 1));
+      const nz = Math.min(24, Math.max(2, Math.ceil(sizeZ / 0.012) + 1));
+
+      for (let ix = 0; ix < nx && !colliding; ix++) {
+        const px = bb.min.x + (sizeX * ix) / (nx - 1);
+        for (let iy = 0; iy < ny && !colliding; iy++) {
+          const py = bb.min.y + (sizeY * iy) / (ny - 1);
+          for (let iz = 0; iz < nz; iz++) {
+            const pz = bb.min.z + (sizeZ * iz) / (nz - 1);
+            sampleLocal.set(px, py, pz);
+            sampleWorld.copy(sampleLocal).applyMatrix4(obj.matrixWorld);
+            if (isPointInsideMonitor(sampleWorld)) {
+              colliding = true;
+              break;
+            }
+          }
+        }
+      }
+    });
+
+    wheelbaseColliding = colliding;
+
+    // Apply red translucent warning material to wheelbase body only (leave monitor untouched)
+    wbBody.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (colliding) {
+          obj.material = wbCollisionMat;
+          obj.renderOrder = 2;
+        } else if (obj.userData?.origMaterial) {
+          obj.material = obj.userData.origMaterial;
+          obj.renderOrder = 0;
+        }
+      }
+    });
+
+    return colliding;
   };
 
   const rebuildRigAndDriver = () => {
@@ -310,7 +454,7 @@ export function createRoomScene(
     screenMaterial.uniforms.uEyePos.value.set(0, getEyeHeight(), 0);
   };
 
-  const updateWheelbase = (wheelbaseId: WheelbaseId) => {
+  const updateWheelbase = (wheelbaseId: WheelbaseId): boolean => {
     currentWheelbaseId = wheelbaseId;
     disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
 
@@ -329,6 +473,7 @@ export function createRoomScene(
       rigSpec.wheelTiltRad,
     );
     wheelbaseGroup.add(built);
+    return checkAndApplyWheelbaseCollision();
   };
 
   // Build initial default rig posture (GT3) & wheelbase (Simagic Alpha)
@@ -372,6 +517,33 @@ export function createRoomScene(
     opacity: 0.75,
   });
 
+  const fovOverlayMaterials: THREE.Material[] = [
+    fovRayRedMat,
+    fovRayCenterMat,
+    fovRayBlueMat,
+    fovFanRedMat,
+    fovFanBlueMat,
+    distanceDashMat,
+  ];
+
+  const setDimensionMode = (mode: DimensionViewMode) => {
+    currentDimensionMode = mode;
+    topDimensionsGroup.visible = mode === 'top';
+    sideDimensionsGroup.visible = mode === 'side';
+
+    // In Side & Top blueprint views, render FOV rays/fans on top (depthTest = false)
+    // so side monitors in triple-monitor setups never occlude the FOV sightlines.
+    const xRayFov = mode === 'side' || mode === 'top';
+    fovOverlayMaterials.forEach((mat) => {
+      mat.depthTest = !xRayFov;
+      mat.depthWrite = false;
+      mat.needsUpdate = true;
+    });
+    fovLinesGroup.traverse((obj) => {
+      obj.renderOrder = xRayFov ? 996 : 0;
+    });
+  };
+
   const clearGroupGeometries = (group: THREE.Group) => {
     while (group.children.length > 0) {
       const child = group.children[0];
@@ -389,6 +561,9 @@ export function createRoomScene(
     clearGroupGeometries(monitorGroup);
     clearGroupGeometries(standGroup);
     clearGroupGeometries(fovLinesGroup);
+    disposeDimensionGroup(topDimensionsGroup);
+    disposeDimensionGroup(sideDimensionsGroup);
+    activeMonitorPanels = [];
 
     const eyeH = getEyeHeight();
     const eyePos = new THREE.Vector3(0, eyeH, 0);
@@ -440,6 +615,7 @@ export function createRoomScene(
       }
 
       monitorPivot.add(panelGroup);
+      activeMonitorPanels.push({ group: panelGroup, dims });
     });
 
     // === Adaptive Monitor Stand ===
@@ -619,6 +795,18 @@ export function createRoomScene(
     distLine.computeLineDistances();
     fovLinesGroup.add(distLine);
 
+    // Build 2D-blueprint-style dimension overlays for Top View & Side View
+    topDimensionsGroup.add(
+      buildTopDimensionsGroup(params, dims, panels, eyeH, monitorCenterY, tiltPoint),
+    );
+    sideDimensionsGroup.add(
+      buildSideDimensionsGroup(params, dims, eyeH, monitorCenterY, tiltPoint),
+    );
+    setDimensionMode(currentDimensionMode);
+
+    // Check wheelbase-to-monitor 3D interference and update warning material
+    const isColliding = checkAndApplyWheelbaseCollision();
+
     // Compute approximate scene bounding sphere for smooth camera framing
     const centerZ = -dims.distance * 0.45;
     const spanX = Math.max(Math.abs(outerLeft.x), Math.abs(outerRight.x), 0.6);
@@ -628,6 +816,7 @@ export function createRoomScene(
     return {
       boundingCenter: new THREE.Vector3(0, eyeH * 0.85, centerZ),
       boundingRadius,
+      wheelbaseColliding: isColliding,
     };
   };
 
@@ -648,6 +837,8 @@ export function createRoomScene(
     clearGroupGeometries(monitorGroup);
     clearGroupGeometries(standGroup);
     clearGroupGeometries(fovLinesGroup);
+    disposeDimensionGroup(topDimensionsGroup);
+    disposeDimensionGroup(sideDimensionsGroup);
     scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
         obj.geometry.dispose();
@@ -667,6 +858,7 @@ export function createRoomScene(
     wbDarkMetalMat.dispose();
     wbShellMat.dispose();
     wbAccentMat.dispose();
+    wbCollisionMat.dispose();
     fovRayRedMat.dispose();
     fovRayCenterMat.dispose();
     fovRayBlueMat.dispose();
@@ -681,6 +873,8 @@ export function createRoomScene(
     fovLinesGroup,
     screenMaterial,
     getEyeHeight,
+    isWheelbaseColliding,
+    setDimensionMode,
     updateMonitors,
     updateWheelbase,
     updateRigPosture,
