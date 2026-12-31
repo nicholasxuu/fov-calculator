@@ -9,17 +9,36 @@ import React, {
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useTranslation } from 'react-i18next';
+import type { FloorFootprintState } from './footprint';
 import { Fov3DParams } from './geometry';
 import { CarType, createRacingGameWorld, RacingGameWorld } from './racingScene';
 import { RigPosture, getRigPostureSpec } from './rigs';
 import { createRoomScene, RoomSceneController } from './roomScene';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
+  STEERING_WHEEL_PRESETS,
+  SteeringWheelConfig,
   WHEELBASE_SPECS,
+  WHEEL_DISH_PRESETS,
+  WHEEL_HUB_OFFSET_PRESETS,
   WheelbaseId,
   computeWheelbaseTailDistanceCm,
+  getTotalWheelOffsetMm,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from './wheelbases';
+import type { RigExportState } from '../RigDesigner/blueprintCodec';
+import {
+  FOV3D_WHEEL_CONFIG_KEY,
+  RIG_DESIGNER_STORAGE_KEY,
+  loadSavedRigFromStorage,
+  readUseCustomRigPreference,
+  syncFovWheelConfigToSavedRig,
+  syncFovWheelbaseToSavedRig,
+  writeUseCustomRigPreference,
+} from '../RigDesigner/rigStorageSync';
+import type { SolvedRigGeometry } from '../RigDesigner/types';
 import styles from './Fov3DCanvas.module.css';
 
 export type CameraPreset = 'orbit' | 'driver' | 'top' | 'side';
@@ -68,6 +87,23 @@ function writeStoredValue(key: string, value: string) {
   } catch {
     // Ignore storage write errors
   }
+}
+
+function readStoredWheelConfig(): SteeringWheelConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_STEERING_WHEEL_CONFIG };
+  try {
+    const raw = window.localStorage.getItem(FOV3D_WHEEL_CONFIG_KEY);
+    if (raw) {
+      return sanitizeSteeringWheelConfig(JSON.parse(raw));
+    }
+    const savedRig = loadSavedRigFromStorage();
+    if (savedRig?.structure?.wheel) {
+      return sanitizeSteeringWheelConfig(savedRig.structure.wheel);
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { ...DEFAULT_STEERING_WHEEL_CONFIG };
 }
 
 const isCameraPreset = (v: string): v is CameraPreset =>
@@ -122,13 +158,36 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const [wheelbaseId, setWheelbaseId] = useState<WheelbaseId>(() =>
       readStoredValue(STORAGE_KEY_WHEELBASE, DEFAULT_WHEELBASE_ID, isWheelbaseId),
     );
+    const [wheelConfig, setWheelConfig] = useState<SteeringWheelConfig>(() =>
+      readStoredWheelConfig(),
+    );
+    const [savedCustomRig, setSavedCustomRig] = useState<RigExportState | null>(() =>
+      loadSavedRigFromStorage(),
+    );
+    const [useCustomRig, setUseCustomRig] = useState<boolean>(() =>
+      readUseCustomRigPreference(loadSavedRigFromStorage() !== null),
+    );
+    const [customRigDesign, setCustomRigDesign] = useState<SolvedRigGeometry | null>(null);
     const [wbMenuOpen, setWbMenuOpen] = useState<boolean>(false);
+    const [wheelMenuOpen, setWheelMenuOpen] = useState<boolean>(false);
     const [showFovLines, setShowFovLines] = useState<boolean>(true);
+    const [showFootprint, setShowFootprint] = useState<boolean>(true);
+    const [footprintAngleDeg, setFootprintAngleDeg] = useState<number>(0);
+    const [footprintState, setFootprintState] = useState<FloorFootprintState | null>(null);
     const [isPlaying, setIsPlaying] = useState<boolean>(true);
     const [driverHFov, setDriverHFov] = useState<number>(DEFAULT_DRIVER_HFOV);
+    const [wheelbaseColliding, setWheelbaseColliding] = useState<boolean>(false);
     const wbDropdownRef = useRef<HTMLDivElement>(null);
     const wbMenuRef = useRef<HTMLDivElement>(null);
+    const wheelDropdownRef = useRef<HTMLDivElement>(null);
     const wbScrollTopRef = useRef<number>(0);
+    const lastSavedRigRawRef = useRef<string | null>(
+      typeof window !== 'undefined' ? window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY) : null,
+    );
+    const lastMonitorUpdateTimeRef = useRef<number>(0);
+    const monitorUpdateTimerRef = useRef<number | null>(null);
+    const shadowDirtyRef = useRef<boolean>(true);
+    const sceneDirtyRef = useRef<boolean>(true);
 
     const rigPosture: RigPosture =
       carType === 'street' ? 'rally' : carType === 'formula' ? 'formula' : 'gt3';
@@ -144,6 +203,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
     const showFovLinesRef = useRef(showFovLines);
     showFovLinesRef.current = showFovLines;
+
+    const showFootprintRef = useRef(showFootprint);
+    showFootprintRef.current = showFootprint;
 
     const driverHFovRef = useRef(driverHFov);
     driverHFovRef.current = driverHFov;
@@ -177,6 +239,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       const eyeH = roomCtrl.getEyeHeight();
 
       if (preset === 'driver') {
+        roomCtrl.setDimensionMode('none');
         // Sit right at the driver's physical eyes!
         // Three.js viewport camera uses the user's chosen horizontal FOV (default 110°),
         // while the racing game on the monitors stays strictly 1:1 locked to physical monitor FOV.
@@ -196,6 +259,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
         roomCtrl.headGroup.visible = false;
         roomCtrl.fovLinesGroup.visible = false;
+        roomCtrl.footprintGroup.visible = false;
       } else {
         camera.fov = 44;
         camera.near = 0.05;
@@ -209,6 +273,11 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
 
         roomCtrl.headGroup.visible = true;
         roomCtrl.fovLinesGroup.visible = showFovLinesRef.current;
+        roomCtrl.footprintGroup.visible =
+          showFootprintRef.current && (preset === 'orbit' || preset === 'top');
+        roomCtrl.setDimensionMode(
+          preset === 'top' ? 'top' : preset === 'side' ? 'side' : 'none',
+        );
 
         if (preset === 'orbit') {
           camera.position.set(
@@ -218,13 +287,13 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
           );
           controls.target.set(0, 0.66, -distM * 0.42);
         } else if (preset === 'top') {
-          const topHeight = Math.max(2.6, radius * 2.45) * portraitZoom;
-          camera.position.set(0, topHeight, -distM * 0.35 + 0.05);
-          controls.target.set(0, 0.55, -distM * 0.4);
+          const topHeight = Math.max(2.9, radius * 2.65) * portraitZoom;
+          camera.position.set(0, topHeight, -distM * 0.42 + 0.05);
+          controls.target.set(0, 0.55, -distM * 0.45);
         } else if (preset === 'side') {
-          const sideDist = Math.max(2.3, radius * 2.2) * portraitZoom;
-          camera.position.set(sideDist, 0.78, center.z);
-          controls.target.set(0, 0.66, center.z);
+          const sideDist = Math.max(2.55, radius * 2.38) * portraitZoom;
+          camera.position.set(sideDist, 0.78, center.z - 0.12);
+          controls.target.set(0, 0.66, center.z - 0.12);
         }
       }
 
@@ -260,10 +329,12 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
         preserveDrawingBuffer: true,
         powerPreference: 'high-performance',
       });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.setSize(width, height, false);
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -273,8 +344,8 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       container.appendChild(renderer.domElement);
       rendererRef.current = renderer;
 
-      // Offscreen cubemap render target for sharp 1:1 racing cockpit projection
-      const cubeRenderTarget = new THREE.WebGLCubeRenderTarget(768, {
+      // Offscreen cubemap render target (512px is crisp on 3D monitor panels while cutting fill-rate >2x)
+      const cubeRenderTarget = new THREE.WebGLCubeRenderTarget(512, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
         magFilter: THREE.LinearFilter,
@@ -311,16 +382,35 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       };
       renderer.domElement.addEventListener('wheel', handleWheel, { passive: false });
 
-      // Apply persisted car, rig posture, wheelbase, and monitors before the first frame
+      // Apply persisted car, custom rig (or preset posture), wheelbase, and monitors once before first frame
       gameWorld.setCarType(carType);
-      roomCtrl.updateRigPosture(rigPosture);
-      roomCtrl.updateWheelbase(wheelbaseId);
-      const initialBounds = roomCtrl.updateMonitors(paramsRef.current);
+      let initialBounds: {
+        boundingCenter: THREE.Vector3;
+        boundingRadius: number;
+        wheelbaseColliding: boolean;
+      };
+      if (savedCustomRig && useCustomRig) {
+        roomCtrl.setCustomRig({ ...savedCustomRig, wheelbaseId });
+        initialBounds = roomCtrl.updateMonitors(paramsRef.current);
+      } else {
+        roomCtrl.updateRigPosture(rigPosture);
+        roomCtrl.updateWheelbase(wheelbaseId);
+        initialBounds = roomCtrl.updateMonitors(paramsRef.current);
+      }
+      shadowDirtyRef.current = true;
+      sceneDirtyRef.current = true;
+      setWheelbaseColliding(initialBounds.wheelbaseColliding);
+      setFootprintState(roomCtrl.getFootprintState());
       boundsRef.current = {
         center: initialBounds.boundingCenter,
         radius: initialBounds.boundingRadius,
       };
       applyCameraPreset(cameraPresetRef.current);
+
+      const onControlsChange = () => {
+        sceneDirtyRef.current = true;
+      };
+      controls.addEventListener('change', onControlsChange);
 
       // Resize observer for responsive desktop/tablet/mobile split layouts
       let resizeRaf = 0;
@@ -343,25 +433,37 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             } else {
               camera.updateProjectionMatrix();
             }
+            sceneDirtyRef.current = true;
           }
         });
       });
       resizeObserver.observe(container);
 
-      // Render loop
+      // Render loop:
+      // - Caps 6-face cubemap refresh to ~30 FPS (33 ms) instead of burning 120 Hz ProMotion GPU cycles
+      // - Recomputes shadow map ONLY when static rig/monitor geometry changes (`shadowDirtyRef`)
+      // - Skips redundant renders when paused and camera is stationary
       let rafId = 0;
       let lastTime = performance.now();
+      let lastCubeUpdate = 0;
       cubeNeedsRefreshRef.current = true;
 
       const animate = (now: number) => {
         rafId = window.requestAnimationFrame(animate);
-        const dt = Math.min((now - lastTime) / 1000, 0.05);
-        lastTime = now;
+        const moved = controls.update();
+        if (moved) {
+          sceneDirtyRef.current = true;
+        }
 
-        controls.update();
+        const cubeIntervalMs = 33; // ~30 FPS cubemap update -> 2-4x lower GPU load, smooth track motion
+        const shouldUpdateCube =
+          cubeNeedsRefreshRef.current ||
+          (isPlayingRef.current && now - lastCubeUpdate >= cubeIntervalMs);
 
-        // Update racing game world & render cubemap when playing or on car switch / initial frame
-        if (isPlayingRef.current || cubeNeedsRefreshRef.current) {
+        if (shouldUpdateCube) {
+          const dt = Math.min((now - lastTime) / 1000, 0.05);
+          lastTime = now;
+          lastCubeUpdate = now;
           gameWorld.update(dt, isPlayingRef.current);
           const prevShadow = renderer.shadowMap.enabled;
           const prevTone = renderer.toneMapping;
@@ -371,9 +473,17 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
           renderer.shadowMap.enabled = prevShadow;
           renderer.toneMapping = prevTone;
           cubeNeedsRefreshRef.current = false;
+          sceneDirtyRef.current = true;
         }
 
-        renderer.render(roomCtrl.scene, camera);
+        if (sceneDirtyRef.current || shadowDirtyRef.current) {
+          if (shadowDirtyRef.current) {
+            renderer.shadowMap.needsUpdate = true;
+            shadowDirtyRef.current = false;
+          }
+          renderer.render(roomCtrl.scene, camera);
+          sceneDirtyRef.current = false;
+        }
       };
 
       rafId = window.requestAnimationFrame(animate);
@@ -381,6 +491,11 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       return () => {
         window.cancelAnimationFrame(rafId);
         if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+        if (monitorUpdateTimerRef.current !== null) {
+          window.clearTimeout(monitorUpdateTimerRef.current);
+          monitorUpdateTimerRef.current = null;
+        }
+        controls.removeEventListener('change', onControlsChange);
         renderer.domElement.removeEventListener('wheel', handleWheel);
         resizeObserver.disconnect();
         controls.dispose();
@@ -400,17 +515,46 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Rebuild 3D monitors & FOV sightlines whenever calculator parameters change
+    // Rebuild 3D monitors & FOV sightlines (throttled ~28 Hz during rapid slider drags with trailing flush)
     useEffect(() => {
-      const roomCtrl = roomCtrlRef.current;
-      if (!roomCtrl) return;
-      const b = roomCtrl.updateMonitors(params);
-      boundsRef.current = {
-        center: b.boundingCenter,
-        radius: b.boundingRadius,
+      const performMonitorUpdate = () => {
+        lastMonitorUpdateTimeRef.current = performance.now();
+        const roomCtrl = roomCtrlRef.current;
+        if (!roomCtrl) return;
+        const b = roomCtrl.updateMonitors(paramsRef.current);
+        setWheelbaseColliding(b.wheelbaseColliding);
+        setFootprintState(roomCtrl.getFootprintState());
+        boundsRef.current = {
+          center: b.boundingCenter,
+          radius: b.boundingRadius,
+        };
+        roomCtrl.fovLinesGroup.visible =
+          cameraPresetRef.current !== 'driver' && showFovLinesRef.current;
+        shadowDirtyRef.current = true;
+        sceneDirtyRef.current = true;
       };
-      roomCtrl.fovLinesGroup.visible =
-        cameraPresetRef.current !== 'driver' && showFovLinesRef.current;
+
+      const THROTTLE_MS = 36;
+      const elapsed = performance.now() - lastMonitorUpdateTimeRef.current;
+      if (monitorUpdateTimerRef.current !== null) {
+        window.clearTimeout(monitorUpdateTimerRef.current);
+        monitorUpdateTimerRef.current = null;
+      }
+      if (elapsed >= THROTTLE_MS) {
+        performMonitorUpdate();
+      } else {
+        monitorUpdateTimerRef.current = window.setTimeout(() => {
+          monitorUpdateTimerRef.current = null;
+          performMonitorUpdate();
+        }, THROTTLE_MS - elapsed);
+      }
+
+      return () => {
+        if (monitorUpdateTimerRef.current !== null) {
+          window.clearTimeout(monitorUpdateTimerRef.current);
+          monitorUpdateTimerRef.current = null;
+        }
+      };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
       params.distanceToScreen,
@@ -427,6 +571,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       params.resolutionH,
       params.vFovDeg,
       params.hFovDeg,
+      params.singleHFovDeg,
       params.ppd,
     ]);
 
@@ -434,6 +579,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     useEffect(() => {
       writeStoredValue(STORAGE_KEY_CAMERA, cameraPreset);
       applyCameraPreset(cameraPreset);
+      sceneDirtyRef.current = true;
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cameraPreset]);
 
@@ -443,6 +589,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       if (!camera || cameraPreset !== 'driver') return;
       camera.fov = hFovToVFov(driverHFov, camera.aspect);
       camera.updateProjectionMatrix();
+      sceneDirtyRef.current = true;
     }, [driverHFov, cameraPreset]);
 
     // Sync car interior selection (Rally / GT3 / Formula) & persist locally (not in URL)
@@ -452,26 +599,122 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       if (!gameWorld) return;
       gameWorld.setCarType(carType);
       cubeNeedsRefreshRef.current = true;
+      sceneDirtyRef.current = true;
     }, [carType]);
 
     // Sync selected physical wheelbase model & adaptive wheel deck & persist locally (not in URL)
     useEffect(() => {
       writeStoredValue(STORAGE_KEY_WHEELBASE, wheelbaseId);
+      if (savedCustomRig && useCustomRig) {
+        syncFovWheelbaseToSavedRig(wheelbaseId);
+        lastSavedRigRawRef.current = window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY);
+      }
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
-      roomCtrl.updateWheelbase(wheelbaseId);
+      setWheelbaseColliding(roomCtrl.updateWheelbase(wheelbaseId));
+      setFootprintState(roomCtrl.getFootprintState());
+      shadowDirtyRef.current = true;
+      sceneDirtyRef.current = true;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [wheelbaseId]);
+
+    // Sync selected steering wheel diameter, dish, and brand hub offset & persist locally
+    useEffect(() => {
+      try {
+        window.localStorage.setItem(FOV3D_WHEEL_CONFIG_KEY, JSON.stringify(wheelConfig));
+      } catch {
+        // Ignore storage errors
+      }
+      if (savedCustomRig && useCustomRig) {
+        syncFovWheelConfigToSavedRig(wheelConfig);
+        lastSavedRigRawRef.current = window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY);
+      }
+      const roomCtrl = roomCtrlRef.current;
+      if (!roomCtrl) return;
+      const res = roomCtrl.updateWheelConfig(wheelConfig);
+      setWheelbaseColliding(res.wheelbaseColliding);
+      if (res.design) {
+        setCustomRigDesign(res.design);
+      }
+      setFootprintState(roomCtrl.getFootprintState());
+      shadowDirtyRef.current = true;
+      sceneDirtyRef.current = true;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [wheelConfig]);
+
+    // Sync custom rig from /rig-designer localStorage toggle
+    useEffect(() => {
+      if (savedCustomRig) {
+        writeUseCustomRigPreference(useCustomRig);
+      }
+      const roomCtrl = roomCtrlRef.current;
+      if (!roomCtrl) return;
+      const activeRig =
+        savedCustomRig && useCustomRig
+          ? {
+              ...savedCustomRig,
+              wheelbaseId,
+              structure: {
+                ...savedCustomRig.structure,
+                wheel: wheelConfig,
+              },
+            }
+          : null;
+      const b = roomCtrl.setCustomRig(activeRig);
+      setCustomRigDesign(b?.design ?? null);
+      setFootprintState(roomCtrl.getFootprintState());
+      if (b) {
+        setWheelbaseColliding(b.wheelbaseColliding);
+        boundsRef.current = {
+          center: b.boundingCenter,
+          radius: b.boundingRadius,
+        };
+      }
+      shadowDirtyRef.current = true;
+      sceneDirtyRef.current = true;
+      if (cameraPresetRef.current === 'driver') {
+        applyCameraPreset('driver');
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [savedCustomRig, useCustomRig]);
+
+    // Refresh custom rig ONLY if localStorage rigDesigner_state_v1 actually changed (e.g. edited in another tab)
+    useEffect(() => {
+      const refreshCustomRig = () => {
+        const raw = window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY);
+        if (raw === lastSavedRigRawRef.current) return;
+        lastSavedRigRawRef.current = raw;
+        const latest = loadSavedRigFromStorage();
+        setSavedCustomRig(latest);
+        if (latest) {
+          setUseCustomRig(readUseCustomRigPreference(true));
+          if (latest.structure?.wheel) {
+            setWheelConfig(sanitizeSteeringWheelConfig(latest.structure.wheel));
+          }
+        }
+      };
+      window.addEventListener('storage', refreshCustomRig);
+      window.addEventListener('focus', refreshCustomRig);
+      return () => {
+        window.removeEventListener('storage', refreshCustomRig);
+        window.removeEventListener('focus', refreshCustomRig);
+      };
+    }, []);
 
     // Sync selected rig seating posture (Rally / GT3 / Formula)
     useEffect(() => {
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
       const b = roomCtrl.updateRigPosture(rigPosture);
+      setFootprintState(roomCtrl.getFootprintState());
       if (b) {
+        setWheelbaseColliding(b.wheelbaseColliding);
         boundsRef.current = {
           center: b.boundingCenter,
           radius: b.boundingRadius,
         };
+        shadowDirtyRef.current = true;
+        sceneDirtyRef.current = true;
       }
       // Keep Driver POV camera locked to the new seated eye height
       if (cameraPresetRef.current === 'driver') {
@@ -480,17 +723,28 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rigPosture]);
 
-    // Close wheelbase dropdown when clicking outside
+    // Close wheelbase & steering wheel dropdowns when clicking outside
     useEffect(() => {
-      if (!wbMenuOpen) return;
+      if (!wbMenuOpen && !wheelMenuOpen) return;
       const onPointerDown = (e: PointerEvent) => {
-        if (wbDropdownRef.current && !wbDropdownRef.current.contains(e.target as Node)) {
+        if (
+          wbMenuOpen &&
+          wbDropdownRef.current &&
+          !wbDropdownRef.current.contains(e.target as Node)
+        ) {
           setWbMenuOpen(false);
+        }
+        if (
+          wheelMenuOpen &&
+          wheelDropdownRef.current &&
+          !wheelDropdownRef.current.contains(e.target as Node)
+        ) {
+          setWheelMenuOpen(false);
         }
       };
       window.addEventListener('pointerdown', onPointerDown);
       return () => window.removeEventListener('pointerdown', onPointerDown);
-    }, [wbMenuOpen]);
+    }, [wbMenuOpen, wheelMenuOpen]);
 
     // Preserve wheelbase dropdown scroll position across open/close cycles
     useLayoutEffect(() => {
@@ -498,21 +752,40 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       wbMenuRef.current.scrollTop = wbScrollTopRef.current;
     }, [wbMenuOpen]);
 
-    // Sync FOV sightlines toggle
+    // Sync FOV sightlines & floor footprint toggle
     useEffect(() => {
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
       roomCtrl.fovLinesGroup.visible =
         cameraPreset !== 'driver' && showFovLines;
-    }, [showFovLines, cameraPreset]);
+      roomCtrl.footprintGroup.visible =
+        showFootprint && (cameraPreset === 'orbit' || cameraPreset === 'top');
+      sceneDirtyRef.current = true;
+    }, [showFovLines, showFootprint, cameraPreset]);
+
+    // Live-rotate floor footprint rectangle using cached 2D hull (< 0.05 ms, zero rig rebuild!)
+    useEffect(() => {
+      const roomCtrl = roomCtrlRef.current;
+      if (!roomCtrl) return;
+      const next = roomCtrl.setFootprintAngle(footprintAngleDeg);
+      if (next) {
+        setFootprintState(next);
+      }
+      sceneDirtyRef.current = true;
+    }, [footprintAngleDeg]);
 
     const matchedVrPreset = VR_FOV_PRESETS.find((p) => p.hFov === driverHFov);
     const activeRigSpec = getRigPostureSpec(rigPosture);
     const activeWheelbase = getWheelbaseSpec(wheelbaseId);
-    const activeWbTailCm = computeWheelbaseTailDistanceCm(
-      activeWheelbase,
-      activeRigSpec.wheelTiltRad,
-    );
+    const totalWheelOffsetMm = getTotalWheelOffsetMm(wheelConfig);
+    const activeWbTailCm =
+      savedCustomRig && useCustomRig && customRigDesign
+        ? customRigDesign.wheelbaseTailRelEyeMm / 10
+        : computeWheelbaseTailDistanceCm(
+            activeWheelbase,
+            activeRigSpec.wheelTiltRad,
+            wheelConfig,
+          );
     const wheelbaseBrands = Array.from(new Set(WHEELBASE_SPECS.map((w) => w.brand)));
 
     return (
@@ -563,8 +836,19 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             ))}
           </div>
 
-          {/* Row 3: Wheelbase device dropdown */}
+          {/* Row 3: Wheelbase device dropdown + Custom /rig-designer rig toggle */}
           <div className={styles.deviceBar}>
+            {savedCustomRig && (
+              <button
+                type="button"
+                className={`${styles.pillBtn} ${styles.carPillBtn}${useCustomRig ? ` ${styles.pillBtnActive}` : ''}`}
+                onClick={() => setUseCustomRig((v) => !v)}
+                title={`${t('customRigBadge')} (${savedCustomRig.profileSeries} · ${savedCustomRig.driver.posture.toUpperCase()})`}
+              >
+                {useCustomRig ? '✓ ' : ''}
+                {t('customRigBadge')} {savedCustomRig.profileSeries}
+              </button>
+            )}
             <div
               ref={wbDropdownRef}
               className={styles.wbDropdown}
@@ -573,8 +857,11 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             >
               <button
                 type="button"
-                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wbMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}`}
-                onClick={() => setWbMenuOpen((open) => !open)}
+                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wbMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}${wheelbaseColliding ? ` ${styles.wbTriggerBtnWarn}` : ''}`}
+                onClick={() => {
+                  setWbMenuOpen((open) => !open);
+                  setWheelMenuOpen(false);
+                }}
                 aria-expanded={wbMenuOpen}
                 aria-haspopup="listbox"
                 title={`${activeWheelbase.name} (${activeWheelbase.totalLengthMm}×${activeWheelbase.widthMm}×${activeWheelbase.heightMm} mm · ${t('wheelbaseTail')} ${activeWbTailCm.toFixed(1)} cm)`}
@@ -583,6 +870,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                 <span className={styles.wbTriggerMeta}>
                   {t('wheelbaseTail')} {activeWbTailCm.toFixed(0)}cm
                 </span>
+                {wheelbaseColliding && (
+                  <span className={styles.wbCollisionTag}>⚠ {t('wheelbaseCollisionShort')}</span>
+                )}
                 <span className={styles.wbChevron}>{wbMenuOpen ? '▴' : '▾'}</span>
               </button>
 
@@ -603,6 +893,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                         const tailCm = computeWheelbaseTailDistanceCm(
                           wb,
                           activeRigSpec.wheelTiltRad,
+                          wheelConfig,
                         );
                         const isSelected = wb.id === wheelbaseId;
                         return (
@@ -640,19 +931,192 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                 </div>
               )}
             </div>
+
+            {/* Steering wheel diameter, dish & brand hub offset popover */}
+            <div
+              ref={wheelDropdownRef}
+              className={styles.wbDropdown}
+              onPointerDown={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wheelMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}`}
+                onClick={() => {
+                  setWheelMenuOpen((open) => !open);
+                  setWbMenuOpen(false);
+                }}
+                aria-expanded={wheelMenuOpen}
+                title={`Wheel ${wheelConfig.diameterMm}mm · Dish ${wheelConfig.dishMm}mm + Hub ${wheelConfig.hubOffsetMm}mm`}
+              >
+                <span>Ø{wheelConfig.diameterMm}mm</span>
+                <span className={styles.wbTriggerMeta}>
+                  {wheelConfig.dishMm > 0 ? `凹${wheelConfig.dishMm}+` : ''}Hub {wheelConfig.hubOffsetMm}
+                </span>
+                <span className={styles.wbChevron}>{wheelMenuOpen ? '▴' : '▾'}</span>
+              </button>
+
+              {wheelMenuOpen && (
+                <div className={styles.wheelMenu}>
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wbGroupLabel}>方向盘预设 / Rim Presets</div>
+                    <div className={styles.wheelPresetGrid}>
+                      {STEERING_WHEEL_PRESETS.map((p) => {
+                        const active =
+                          wheelConfig.diameterMm === p.diameterMm &&
+                          wheelConfig.dishMm === p.dishMm &&
+                          wheelConfig.hubOffsetMm === p.hubOffsetMm;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`${styles.wheelChip}${active ? ` ${styles.wheelChipActive}` : ''}`}
+                            onClick={() =>
+                              setWheelConfig({
+                                diameterMm: p.diameterMm,
+                                dishMm: p.dishMm,
+                                hubOffsetMm: p.hubOffsetMm,
+                              })
+                            }
+                            title={`${p.label} · ${p.note}`}
+                          >
+                            {p.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>盘径 / Diameter</span>
+                      <strong>{wheelConfig.diameterMm} mm</strong>
+                    </div>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={260}
+                      max={360}
+                      step={5}
+                      value={wheelConfig.diameterMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          diameterMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>凹度 / Dish Offset</span>
+                      <strong>{wheelConfig.dishMm} mm</strong>
+                    </div>
+                    <div className={styles.wheelChipRow}>
+                      {WHEEL_DISH_PRESETS.map((dp) => (
+                        <button
+                          key={dp.id}
+                          type="button"
+                          className={`${styles.wheelChip}${wheelConfig.dishMm === dp.mm ? ` ${styles.wheelChipActive}` : ''}`}
+                          onClick={() =>
+                            setWheelConfig((prev) => ({ ...prev, dishMm: dp.mm }))
+                          }
+                        >
+                          {dp.label} {dp.mm}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={0}
+                      max={95}
+                      step={5}
+                      value={wheelConfig.dishMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          dishMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>品牌 Hub / Spacer</span>
+                      <strong>{wheelConfig.hubOffsetMm} mm</strong>
+                    </div>
+                    <select
+                      className={styles.wheelHubSelect}
+                      value={
+                        WHEEL_HUB_OFFSET_PRESETS.find((h) => h.mm === wheelConfig.hubOffsetMm)
+                          ?.id ?? 'custom'
+                      }
+                      onChange={(e) => {
+                        const hp = WHEEL_HUB_OFFSET_PRESETS.find(
+                          (h) => h.id === e.target.value,
+                        );
+                        if (hp) {
+                          setWheelConfig((prev) => ({ ...prev, hubOffsetMm: hp.mm }));
+                        }
+                      }}
+                    >
+                      {WHEEL_HUB_OFFSET_PRESETS.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.label}
+                        </option>
+                      ))}
+                      {!WHEEL_HUB_OFFSET_PRESETS.some(
+                        (h) => h.mm === wheelConfig.hubOffsetMm,
+                      ) && <option value="custom">自定义 ({wheelConfig.hubOffsetMm}mm)</option>}
+                    </select>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={0}
+                      max={120}
+                      step={5}
+                      value={wheelConfig.hubOffsetMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          hubOffsetMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelSummaryFoot}>
+                    总偏置 {totalWheelOffsetMm} mm · {t('wheelbaseTail')}{' '}
+                    {activeWbTailCm.toFixed(1)} cm
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Top-right utility toggles */}
         <div className={styles.actionBar}>
           {cameraPreset !== 'driver' && (
-            <button
-              type="button"
-              className={`${styles.pillBtn}${showFovLines ? ` ${styles.pillBtnActive}` : ''}`}
-              onClick={() => setShowFovLines((v) => !v)}
-            >
-              {t('fovLines')}
-            </button>
+            <>
+              <button
+                type="button"
+                className={`${styles.pillBtn}${showFootprint ? ` ${styles.pillBtnActive}` : ''}`}
+                onClick={() => setShowFootprint((v) => !v)}
+              >
+                {t('footprintBtn')}
+              </button>
+              <button
+                type="button"
+                className={`${styles.pillBtn}${showFovLines ? ` ${styles.pillBtnActive}` : ''}`}
+                onClick={() => setShowFovLines((v) => !v)}
+              >
+                {t('fovLines')}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -682,10 +1146,13 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
             {params.monitorHeightOffset !== 0
               ? ` · ${params.monitorHeightOffset > 0 ? '+' : ''}${params.monitorHeightOffset}cm / ${t('tiltShort')} ${params.recommendedTiltDeg.toFixed(1)}°`
               : ''}
+            {savedCustomRig && useCustomRig && customRigDesign
+              ? ` · ${customRigDesign.profileSeries} ${customRigDesign.frameLengthMm}×${customRigDesign.frameOuterWidthMm}`
+              : ''}
           </div>
         </div>
 
-        {/* Bottom-right: Driver POV hFOV & VR headset slider OR Orbit hint */}
+        {/* Bottom-right: Driver POV VR FOV panel OR live rotatable Floor Footprint panel OR Orbit hint */}
         {cameraPreset === 'driver' ? (
           <div
             className={styles.vrFovPanel}
@@ -723,6 +1190,79 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                   </button>
                 );
               })}
+            </div>
+          </div>
+        ) : showFootprint && footprintState && (cameraPreset === 'orbit' || cameraPreset === 'top') ? (
+          <div
+            className={styles.vrFovPanel}
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            <div className={styles.vrFovHeader}>
+              <span>
+                {t('footprintBtn')} · {footprintAngleDeg}°
+              </span>
+              <span
+                className={styles.vrFovValue}
+                style={{
+                  color:
+                    footprintAngleDeg === 0 || footprintAngleDeg === 90
+                      ? '#1d4ed8'
+                      : footprintState.savingVsStraightPct >= 0.5
+                        ? '#047857'
+                        : '#b45309',
+                }}
+              >
+                {Math.round(footprintState.current.widthM * 100)}×
+                {Math.round(footprintState.current.depthM * 100)}cm ·{' '}
+                {footprintState.current.areaSqM.toFixed(2)}㎡
+                {footprintAngleDeg > 0 &&
+                  footprintAngleDeg < 90 &&
+                  Math.abs(Math.round(footprintState.savingVsStraightPct)) > 0 &&
+                  (footprintState.savingVsStraightPct >= 0.5
+                    ? ` (-${Math.round(footprintState.savingVsStraightPct)}%)`
+                    : ` (+${Math.abs(Math.round(footprintState.savingVsStraightPct))}%)`)}
+              </span>
+            </div>
+            <input
+              type="range"
+              className={styles.vrFovSlider}
+              min={0}
+              max={90}
+              step={1}
+              value={footprintAngleDeg}
+              aria-label={t('footprintBtn')}
+              onChange={(e) => setFootprintAngleDeg(Number(e.target.value))}
+            />
+            <div className={styles.vrPresetRow}>
+              <button
+                type="button"
+                className={`${styles.vrPresetBtn}${footprintAngleDeg === 0 ? ` ${styles.vrPresetBtnActive}` : ''}`}
+                onClick={() => setFootprintAngleDeg(0)}
+              >
+                0° {t('footprintStraight')}
+              </button>
+              <button
+                type="button"
+                className={`${styles.vrPresetBtn}${footprintAngleDeg === 45 ? ` ${styles.vrPresetBtnActive}` : ''}`}
+                onClick={() => setFootprintAngleDeg(45)}
+              >
+                45°
+              </button>
+              <button
+                type="button"
+                className={`${styles.vrPresetBtn}${
+                  footprintAngleDeg === Math.round(footprintState.optimal.angleDeg)
+                    ? ` ${styles.vrPresetBtnActive}`
+                    : ''
+                }`}
+                onClick={() =>
+                  setFootprintAngleDeg(Math.round(footprintState.optimal.angleDeg))
+                }
+              >
+                {t('footprintMin')} {Math.round(footprintState.optimal.angleDeg)}° (
+                {footprintState.optimal.areaSqM.toFixed(2)}㎡)
+              </button>
             </div>
           </div>
         ) : (
