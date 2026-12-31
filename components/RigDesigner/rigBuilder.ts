@@ -531,7 +531,7 @@ export function buildParametricRigSceneParts(
   upperCradle.castShadow = true;
   adapterGroup.add(upperCradle);
 
-  // Reuse our exact 18-model dimension-accurate wheelbase + 320 mm steering wheel (with live steering rotation!)
+  // Reuse our exact 18-model dimension-accurate wheelbase + dimension/dish/hub-accurate steering wheel!
   const wbAssembly = buildWheelbaseAndDeckGroup(
     wbSpec,
     0,
@@ -545,6 +545,11 @@ export function buildParametricRigSceneParts(
     0,
     false,
     (design.motionSim.steerAngleDeg * Math.PI) / 180,
+    {
+      diameterMm: design.wheelDiameterMm,
+      dishMm: design.wheelDishMm,
+      hubOffsetMm: design.wheelHubOffsetMm,
+    },
   );
   wbAssembly.name = 'wheelbaseAssembly';
   wbAssembly.position.set(
@@ -827,19 +832,14 @@ export function buildParametricRigSceneParts(
   heelStrip.position.set(0, 0.006 + heelH * 0.5, 0.105);
   pedalTrayGroup.add(heelStrip);
 
-  const pedalCols: { x: number; w: number; role: 'clutch' | 'brake' | 'throttle' }[] =
-    design.posture === 'formula'
-      ? [
-          { x: -0.082, w: 0.072, role: 'brake' },
-          { x: 0.082, w: 0.056, role: 'throttle' },
-        ]
-      : [
-          { x: -0.112, w: 0.056, role: 'clutch' },
-          { x: 0, w: 0.068, role: 'brake' },
-          { x: 0.112, w: 0.056, role: 'throttle' },
-        ];
+  // Standard 3-pedal layout across all pedal models (clutch / brake / throttle)
+  const pedalCols: { x: number; w: number; role: 'clutch' | 'brake' | 'throttle' }[] = [
+    { x: -0.112, w: 0.056, role: 'clutch' },
+    { x: 0, w: 0.068, role: 'brake' },
+    { x: 0.112, w: 0.056, role: 'throttle' },
+  ];
 
-  const baseLeanRad = ((90 - design.pedalSpec.faceAngleFromDeckDeg) * Math.PI) / 180;
+  const baseLeanRad = ((90 - design.pedalFaceAngleDeg) * Math.PI) / 180;
   const maxSwingRad = Math.max((design.pedalSpec.maxSwingDeg * Math.PI) / 180, 0.01);
   const armH = design.pedalSpec.armHeightMm * MM;
   const padCenterH = design.pedalSpec.padCenterHeightMm * MM;

@@ -52,7 +52,144 @@ export interface WheelbaseSpec {
 export const WHEEL_TILT_RAD = -0.18; // ~10.3° upward tilt toward driver's eyes
 export const WHEEL_RIM_OFFSET_Y = -0.187; // relative to EYE_HEIGHT (top of 320 mm rim ~3 cm below eye level)
 export const WHEEL_RIM_Z = -0.376; // 37.6 cm from eyes (calibrates Simagic Alpha rear tail to exact 69.0 cm)
-export const WHEEL_DISH_M = 0.030; // dish depth from rim grip plane to QR front tip
+export const WHEEL_DISH_M = 0.030; // legacy baseline total offset (0 mm flat dish + 30 mm standard hub)
+
+export interface SteeringWheelConfig {
+  /** Outer rim diameter in mm (260 - 360 mm; e.g. G25 280, GT DD Pro 280, GT 320, Rally 330, 14" 350) */
+  diameterMm: number;
+  /** Rim cone dish depth from 6-bolt center mount forward to grip plane (0 = flat, 35 = semi, 65 = mid, 90 = deep) */
+  dishMm: number;
+  /** Wheel-side hub / button-box / QR / extension spacer axial depth behind 6-bolt plane (0 - 120 mm, default 30) */
+  hubOffsetMm: number;
+}
+
+export const DEFAULT_STEERING_WHEEL_CONFIG: SteeringWheelConfig = {
+  diameterMm: 320,
+  dishMm: 0,
+  hubOffsetMm: 30,
+};
+
+export interface SteeringWheelPreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  diameterMm: number;
+  dishMm: number;
+  hubOffsetMm: number;
+  note: string;
+}
+
+export const STEERING_WHEEL_PRESETS: SteeringWheelPreset[] = [
+  {
+    id: 'logitech-g25',
+    label: 'Logitech G25 / G27 (280mm 小盘)',
+    shortLabel: 'G25 280mm',
+    diameterMm: 280,
+    dishMm: 0,
+    hubOffsetMm: 20,
+    note: '11寸经典小圆盘 · 三辐平盘',
+  },
+  {
+    id: 'fanatec-gt-dd-pro',
+    label: 'Fanatec GT DD Pro 盘 (280mm)',
+    shortLabel: 'GT DD Pro 280mm',
+    diameterMm: 280,
+    dishMm: 0,
+    hubOffsetMm: 35,
+    note: 'Gran Turismo 专用盘 · 紧凑 CSL 盘芯',
+  },
+  {
+    id: 'formula-290',
+    label: 'Formula / GT3 290mm (GT Neo / KS)',
+    shortLabel: 'Formula 290mm',
+    diameterMm: 290,
+    dishMm: 0,
+    hubOffsetMm: 40,
+    note: '方程式 / 紧凑 GT3 蝴蝶盘尺寸',
+  },
+  {
+    id: 'gt-300',
+    label: 'GT3 300mm 竞技盘 (300GT / RS)',
+    shortLabel: 'GT3 300mm',
+    diameterMm: 300,
+    dishMm: 0,
+    hubOffsetMm: 45,
+    note: '主流 GT3 竞技尺寸',
+  },
+  {
+    id: 'gt-320',
+    label: '320mm 标准 GT 圆盘（默认）',
+    shortLabel: '标准 320mm',
+    diameterMm: 320,
+    dishMm: 0,
+    hubOffsetMm: 30,
+    note: '标准 GT / 街车通用盘径 · 平盘',
+  },
+  {
+    id: 'rally-330',
+    label: '330mm 拉力 / 街车盘 (OMP / MOZA CS)',
+    shortLabel: '330mm 拉力',
+    diameterMm: 330,
+    dishMm: 65,
+    hubOffsetMm: 45,
+    note: '330 mm 经典拉力盘 · 65 mm 中凹',
+  },
+  {
+    id: 'deep-14inch-350',
+    label: '14寸 / 350mm 深凹大盘 (Drift / 拟真)',
+    shortLabel: '14寸 350mm',
+    diameterMm: 350,
+    dishMm: 90,
+    hubOffsetMm: 40,
+    note: '14 英寸房车/漂移大盘 · 90 mm 深凹',
+  },
+];
+
+export interface WheelOffsetPreset {
+  id: string;
+  label: string;
+  mm: number;
+  note: string;
+}
+
+export const WHEEL_DISH_PRESETS: WheelOffsetPreset[] = [
+  { id: 'flat', label: '平盘', mm: 0, note: 'GT / 方程式 / G25' },
+  { id: 'semi', label: '微凹', mm: 35, note: '轻度运动盘' },
+  { id: 'mid', label: '中凹', mm: 65, note: '拉力 / OMP 65mm' },
+  { id: 'deep', label: '深凹', mm: 90, note: '漂移 / Corsica 90mm' },
+];
+
+export const WHEEL_HUB_OFFSET_PRESETS: WheelOffsetPreset[] = [
+  { id: 'bare', label: '裸盘直锁无盒 (15mm)', mm: 15, note: '极薄快拆/直锁' },
+  { id: 'g25-hub', label: 'Logitech G25/G27 集成轴 (20mm)', mm: 20, note: '紧凑一体式' },
+  { id: 'standard', label: '标准薄快拆 / 默认 (30mm)', mm: 30, note: '基准偏置' },
+  { id: 'fanatec-csl', label: 'Fanatec GT DD Pro / CSL (35mm)', mm: 35, note: 'CSL 轻量化盘芯' },
+  { id: 'simagic-hub', label: 'Simagic GT Pro Hub / GT Neo (40mm)', mm: 40, note: 'QR70 + 按键盒' },
+  { id: 'moza-hub', label: 'MOZA CS / RS / KS 盘芯 (45mm)', mm: 45, note: 'D1 快拆 + 盘芯' },
+  { id: 'conspit-hub', label: 'Conspit H.AO / 300GT Hub (60mm)', mm: 60, note: '68mm 盒体含快拆' },
+  { id: 'fanatec-uhub', label: 'Fanatec Universal Hub V2 / Podium (65mm)', mm: 65, note: '厚按键盒 + QR2' },
+  { id: 'simucube-sqr', label: 'Simucube SQR + 30mm 垫块 (75mm)', mm: 75, note: 'SQR 套件标准偏置' },
+  { id: 'ext-100', label: '加长轴 / 100mm 延长杆 (100mm)', mm: 100, note: '基座藏于屏幕后方' },
+];
+
+export function sanitizeSteeringWheelConfig(
+  raw?: Partial<SteeringWheelConfig> | null,
+): SteeringWheelConfig {
+  const clamp = (v: unknown, min: number, max: number, fb: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fb;
+  };
+  return {
+    diameterMm: clamp(raw?.diameterMm, 260, 360, DEFAULT_STEERING_WHEEL_CONFIG.diameterMm),
+    dishMm: clamp(raw?.dishMm, 0, 95, DEFAULT_STEERING_WHEEL_CONFIG.dishMm),
+    hubOffsetMm: clamp(raw?.hubOffsetMm, 0, 120, DEFAULT_STEERING_WHEEL_CONFIG.hubOffsetMm),
+  };
+}
+
+export function getTotalWheelOffsetMm(wheel?: Partial<SteeringWheelConfig> | null): number {
+  const safe = sanitizeSteeringWheelConfig(wheel);
+  return safe.dishMm + safe.hubOffsetMm;
+}
 
 export const WHEELBASE_SPECS: WheelbaseSpec[] = [
   // === Simagic ===
@@ -319,8 +456,10 @@ export function getWheelbaseSpec(id: WheelbaseId): WheelbaseSpec {
 export function computeWheelbaseTailDistanceCm(
   spec: WheelbaseSpec,
   wheelTiltRad: number = WHEEL_TILT_RAD,
+  wheelConfig: SteeringWheelConfig = DEFAULT_STEERING_WHEEL_CONFIG,
 ): number {
-  const rearLocalZ = -(WHEEL_DISH_M + spec.totalLengthMm * 0.001 + 0.003);
+  const totalOffsetM = getTotalWheelOffsetMm(wheelConfig) * 0.001;
+  const rearLocalZ = -(totalOffsetM + spec.totalLengthMm * 0.001 + 0.003);
   const topLocalY = ((spec.bodyCenterOffsetYMm ?? 0) + spec.heightMm / 2) * 0.001;
   // Rotation around +X by wheelTiltRad: z' = y*sin(tilt) + z*cos(tilt)
   const worldZ =
@@ -331,8 +470,8 @@ export function computeWheelbaseTailDistanceCm(
 }
 
 /**
- * Builds the 3D wheelbase + 320 mm steering wheel + adaptive wheel deck uprights/crossbar
- * for the selected wheelbase specification so the mounting plate sits flush under every model.
+ * Builds the 3D wheelbase + dimension-accurate steering wheel (diameter, conical dish,
+ * and wheel-side brand hub/spacer offset) + optional adaptive wheel deck uprights/crossbar.
  */
 export function buildWheelbaseAndDeckGroup(
   spec: WheelbaseSpec,
@@ -347,9 +486,17 @@ export function buildWheelbaseAndDeckGroup(
   wheelTiltRad: number = WHEEL_TILT_RAD,
   includeRigDeck = true,
   steerAngleRad = 0,
+  wheelConfig: SteeringWheelConfig = DEFAULT_STEERING_WHEEL_CONFIG,
 ): THREE.Group {
   const root = new THREE.Group();
   const { aluMat, darkMetalMat, shellMat, accentMat } = materials;
+  const safeWheel = sanitizeSteeringWheelConfig(wheelConfig);
+  const dishM = safeWheel.dishMm * 0.001;
+  const hubM = safeWheel.hubOffsetMm * 0.001;
+  const totalOffsetM = dishM + hubM;
+  const outerR = safeWheel.diameterMm * 0.0005;
+  const tubeR = safeWheel.diameterMm <= 290 ? 0.0145 : 0.016;
+  const majorR = Math.max(outerR - tubeR, 0.105);
 
   const wheelRimY = eyeHeight + wheelOffsetY;
   const bodyW = spec.widthMm * 0.001;
@@ -358,8 +505,9 @@ export function buildWheelbaseAndDeckGroup(
   const shaftL = spec.shaftLengthMm * 0.001;
   const bodyOffsetY = (spec.bodyCenterOffsetYMm ?? 0) * 0.001;
 
-  // Local Z spans from rim (0) -> dish (-0.030) -> shaft (-0.030 - shaftL) -> motor body (-0.030 - shaftL - bodyL)
-  const bodyFrontZ = -(WHEEL_DISH_M + shaftL);
+  // Local Z spans from rim grip plane (0) -> dish (-dishM) -> brand hub/spacer (-totalOffsetM)
+  // -> base QR/shaft (-totalOffsetM - shaftL) -> motor body (-totalOffsetM - shaftL - bodyL)
+  const bodyFrontZ = -(totalOffsetM + shaftL);
   const bodyCenterZ = bodyFrontZ - bodyL / 2;
   const bodyRearZ = bodyFrontZ - bodyL;
 
@@ -423,34 +571,103 @@ export function buildWheelbaseAndDeckGroup(
   assembly.rotation.x = includeRigDeck ? wheelTiltRad : 0;
   root.add(assembly);
 
-  // 320 mm outer diameter physical GT steering wheel (rotatable around shaft axis!)
+  // Dimension-accurate physical steering wheel (dynamic outer diameter, conical dish, and brand hub/spacer!)
   const wheelRimGroup = new THREE.Group();
   wheelRimGroup.name = 'steeringWheelRim';
   wheelRimGroup.rotation.z = -steerAngleRad;
   assembly.add(wheelRimGroup);
 
-  const physRim = new THREE.Mesh(new THREE.TorusGeometry(0.144, 0.016, 14, 36), shellMat);
+  const physRim = new THREE.Mesh(new THREE.TorusGeometry(majorR, tubeR, 14, 36), shellMat);
   physRim.castShadow = true;
   wheelRimGroup.add(physRim);
 
   const physTopStripe = new THREE.Mesh(
-    new THREE.TorusGeometry(0.144, 0.0172, 10, 8, 0.17),
+    new THREE.TorusGeometry(majorR, tubeR + 0.0012, 10, 8, 0.17),
     accentMat,
   );
   physTopStripe.rotation.z = Math.PI / 2 - 0.085;
   wheelRimGroup.add(physTopStripe);
 
-  const physHub = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.036, 18), darkMetalMat);
+  // Center 6-bolt mounting hub at z = -dishM (shifted deeper into wheel for dished rims!)
+  const hubRadius = Math.min(0.044, majorR * 0.34);
+  const physHub = new THREE.Mesh(
+    new THREE.CylinderGeometry(hubRadius * 0.94, hubRadius, 0.022, 20),
+    darkMetalMat,
+  );
   physHub.rotation.x = Math.PI / 2;
+  physHub.position.set(0, 0, -dishM - 0.005);
   wheelRimGroup.add(physHub);
 
-  const physSpokeH = new THREE.Mesh(new THREE.BoxGeometry(0.272, 0.032, 0.016), darkMetalMat);
-  physSpokeH.position.set(0, -0.008, -0.005);
-  wheelRimGroup.add(physSpokeH);
+  // 3 spokes angling smoothly along the exact cone from 6-bolt hub (z = -dishM) to grip rim (z = 0)
+  const spokeInnerR = hubRadius * 0.62;
+  const radialSpan = Math.max(majorR - spokeInnerR, 0.05);
+  const spokeLen = Math.hypot(radialSpan, dishM);
+  const coneAngleRad = Math.atan2(dishM, radialSpan);
+  const spokeW = Math.min(0.032, majorR * 0.22);
 
-  const physSpokeV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.136, 0.016), darkMetalMat);
-  physSpokeV.position.set(0, -0.068, -0.005);
-  wheelRimGroup.add(physSpokeV);
+  for (const side of [-1, 1]) {
+    const spoke = new THREE.Mesh(
+      new THREE.BoxGeometry(spokeLen, spokeW, 0.012),
+      darkMetalMat,
+    );
+    spoke.position.set(
+      side * (spokeInnerR + radialSpan * 0.5),
+      -0.006,
+      -dishM * 0.5,
+    );
+    spoke.rotation.y = -side * coneAngleRad;
+    spoke.castShadow = true;
+    wheelRimGroup.add(spoke);
+  }
+
+  const botSpoke = new THREE.Mesh(
+    new THREE.BoxGeometry(spokeW * 1.15, spokeLen, 0.012),
+    darkMetalMat,
+  );
+  botSpoke.position.set(0, -(spokeInnerR + radialSpan * 0.5), -dishM * 0.5);
+  botSpoke.rotation.x = -coneAngleRad;
+  botSpoke.castShadow = true;
+  wheelRimGroup.add(botSpoke);
+
+  // Wheel-side Brand Hub / Button-Box + Optional Extension Spacer spanning z ∈ [-dishM, -(dishM + hubM)]
+  if (hubM > 0.006) {
+    const buttonBoxD = Math.min(hubM, 0.042);
+    const buttonBoxR = Math.min(0.052, majorR * 0.42);
+    const buttonBox = new THREE.Mesh(
+      new THREE.CylinderGeometry(buttonBoxR, buttonBoxR * 0.94, buttonBoxD, 18),
+      gunmetalMat,
+    );
+    buttonBox.rotation.x = Math.PI / 2;
+    buttonBox.position.set(0, 0, -dishM - buttonBoxD * 0.5);
+    buttonBox.castShadow = true;
+    wheelRimGroup.add(buttonBox);
+
+    // Subtle magnetic paddle shifters behind the button box when hub thickness accommodates shifters
+    if (safeWheel.hubOffsetMm >= 28) {
+      const paddleX = Math.min(majorR * 0.68, buttonBoxR + 0.042);
+      for (const side of [-1, 1]) {
+        const paddle = new THREE.Mesh(
+          new THREE.BoxGeometry(0.036, 0.068, 0.005),
+          darkMetalMat,
+        );
+        paddle.position.set(side * paddleX, 0.004, -dishM - Math.min(buttonBoxD * 0.72, 0.026));
+        wheelRimGroup.add(paddle);
+      }
+    }
+
+    // Visible machined extension spacer when hub/QR/extension offset exceeds standard button-box depth
+    const spacerLen = hubM - buttonBoxD;
+    if (spacerLen > 0.004) {
+      const spacer = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.033, 0.033, spacerLen, 20),
+        silverMachinedMat,
+      );
+      spacer.rotation.x = Math.PI / 2;
+      spacer.position.set(0, 0, -dishM - buttonBoxD - spacerLen * 0.5);
+      spacer.castShadow = true;
+      wheelRimGroup.add(spacer);
+    }
+  }
 
   // === Front Shaft, Quick Release & Wheelbase Housing Sub-Group ===
   // Grouped separately from the steering wheel rim & rig deck so monitor collision
@@ -466,7 +683,7 @@ export function buildWheelbaseAndDeckGroup(
     spec.style === 'simucube-3' ? silverMachinedMat : darkMetalMat,
   );
   qrCollar.rotation.x = Math.PI / 2;
-  qrCollar.position.set(0, 0, -(WHEEL_DISH_M + qrLen / 2));
+  qrCollar.position.set(0, 0, -(totalOffsetM + qrLen / 2));
   qrCollar.castShadow = true;
   wbBodyGroup.add(qrCollar);
 
@@ -475,7 +692,7 @@ export function buildWheelbaseAndDeckGroup(
     brandAccentMat,
   );
   qrAccentRing.rotation.x = Math.PI / 2;
-  qrAccentRing.position.set(0, 0, -(WHEEL_DISH_M + qrLen * 0.35));
+  qrAccentRing.position.set(0, 0, -(totalOffsetM + qrLen * 0.35));
   wbBodyGroup.add(qrAccentRing);
 
   const innerShaftLen = Math.max(shaftL - qrLen, 0.014);
@@ -484,7 +701,7 @@ export function buildWheelbaseAndDeckGroup(
     spec.style === 'fanatec-dd' ? darkMetalMat : aluMat,
   );
   innerShaft.rotation.x = Math.PI / 2;
-  innerShaft.position.set(0, 0, -(WHEEL_DISH_M + qrLen + innerShaftLen / 2));
+  innerShaft.position.set(0, 0, -(totalOffsetM + qrLen + innerShaftLen / 2));
   wbBodyGroup.add(innerShaft);
 
   // === Distinctive Wheelbase Housing by Brand/Model Style ===

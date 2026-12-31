@@ -3,9 +3,15 @@ import Head from 'next/head';
 import Link from 'next/link';
 import { Button, Slider, Toast } from 'antd-mobile';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
+  STEERING_WHEEL_PRESETS,
+  SteeringWheelConfig,
   WHEELBASE_SPECS,
+  WHEEL_DISH_PRESETS,
+  WHEEL_HUB_OFFSET_PRESETS,
   WheelbaseId,
+  sanitizeSteeringWheelConfig,
 } from '../Fov3D/wheelbases';
 import {
   RigDesignerCanvas,
@@ -38,6 +44,7 @@ import {
   EMPTY_PART_OVERRIDES,
   LeftFootTarget,
   MonitorInterferenceReport,
+  PEDAL_BRAND_ORDER,
   PEDAL_MODEL_SPECS,
   PROFILE_SERIES_SPECS,
   PedalDeckType,
@@ -372,7 +379,14 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
     setState((prev) => ({
       ...prev,
       pedalModelId,
-      // Auto-adapt tray tilt to the new pedal geometry (e.g. P2000 4° vs Moza SR-P 18°)
+      structure: {
+        ...prev.structure,
+        pedal: {
+          ...prev.structure.pedal,
+          faceAngleDeg: null,
+        },
+      },
+      // Auto-adapt tray tilt to the new pedal geometry
       overrides: {
         ...prev.overrides,
         pedalTiltDeg: null,
@@ -535,6 +549,19 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
         },
       },
       overrides: { ...EMPTY_PART_OVERRIDES },
+    }));
+  };
+
+  const updateWheelStructure = (patch: Partial<SteeringWheelConfig>) => {
+    setState((prev) => ({
+      ...prev,
+      structure: {
+        ...prev.structure,
+        wheel: sanitizeSteeringWheelConfig({
+          ...prev.structure.wheel,
+          ...patch,
+        }),
+      },
     }));
   };
 
@@ -1393,8 +1420,171 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
             </div>
 
             <div className={styles.fieldGroup}>
+              <label htmlFor="rig-wheel-preset-select" className={styles.fieldLabel}>
+                方向盘尺寸与偏置（盘径 · 凹度 · 品牌 Hub）
+              </label>
+              {(() => {
+                const curWheel = sanitizeSteeringWheelConfig(state.structure.wheel);
+                const matchedWheelPreset = STEERING_WHEEL_PRESETS.find(
+                  (p) =>
+                    p.diameterMm === curWheel.diameterMm &&
+                    p.dishMm === curWheel.dishMm &&
+                    p.hubOffsetMm === curWheel.hubOffsetMm,
+                );
+                const matchedHubPreset = WHEEL_HUB_OFFSET_PRESETS.find(
+                  (h) => h.mm === curWheel.hubOffsetMm,
+                );
+                return (
+                  <>
+                    <select
+                      id="rig-wheel-preset-select"
+                      className={styles.selectInput}
+                      value={matchedWheelPreset ? matchedWheelPreset.id : 'custom'}
+                      onChange={(e) => {
+                        const preset = STEERING_WHEEL_PRESETS.find(
+                          (p) => p.id === e.target.value,
+                        );
+                        if (preset) {
+                          updateWheelStructure({
+                            diameterMm: preset.diameterMm,
+                            dishMm: preset.dishMm,
+                            hubOffsetMm: preset.hubOffsetMm,
+                          });
+                        }
+                      }}
+                    >
+                      {STEERING_WHEEL_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}（凹 {p.dishMm} + Hub {p.hubOffsetMm}mm）
+                        </option>
+                      ))}
+                      {!matchedWheelPreset && (
+                        <option value="custom">
+                          自定义：{curWheel.diameterMm}mm · 凹 {curWheel.dishMm} + Hub{' '}
+                          {curWheel.hubOffsetMm}mm
+                        </option>
+                      )}
+                    </select>
+
+                    <PartSliderRow
+                      label="方向盘外径"
+                      value={curWheel.diameterMm}
+                      unit="mm"
+                      min={260}
+                      max={360}
+                      step={5}
+                      isManual={curWheel.diameterMm !== DEFAULT_STEERING_WHEEL_CONFIG.diameterMm}
+                      recommendedValue={320}
+                      recommendedText="标准 320"
+                      onChange={(v) => updateWheelStructure({ diameterMm: v })}
+                      onReset={() =>
+                        updateWheelStructure({
+                          diameterMm: DEFAULT_STEERING_WHEEL_CONFIG.diameterMm,
+                        })
+                      }
+                    />
+
+                    <div className={styles.fieldGroup} style={{ marginTop: 6, marginBottom: 4 }}>
+                      <div className={styles.fieldLabel}>盘体凹度（Dish Offset）</div>
+                      <div className={styles.chipRow}>
+                        {WHEEL_DISH_PRESETS.map((dp) => {
+                          const active = curWheel.dishMm === dp.mm;
+                          return (
+                            <button
+                              key={dp.id}
+                              type="button"
+                              className={`${styles.chipBtn}${active ? ` ${styles.chipBtnActive}` : ''}`}
+                              onClick={() => updateWheelStructure({ dishMm: dp.mm })}
+                              title={dp.note}
+                            >
+                              {dp.label} {dp.mm}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <PartSliderRow
+                      label="盘体凹度微调"
+                      value={curWheel.dishMm}
+                      unit="mm"
+                      min={0}
+                      max={95}
+                      step={5}
+                      isManual={curWheel.dishMm !== DEFAULT_STEERING_WHEEL_CONFIG.dishMm}
+                      recommendedValue={0}
+                      recommendedText="平盘 0"
+                      onChange={(v) => updateWheelStructure({ dishMm: v })}
+                      onReset={() =>
+                        updateWheelStructure({
+                          dishMm: DEFAULT_STEERING_WHEEL_CONFIG.dishMm,
+                        })
+                      }
+                    />
+
+                    <div className={styles.fieldGroup} style={{ marginTop: 6, marginBottom: 4 }}>
+                      <label htmlFor="rig-hub-offset-select" className={styles.fieldLabel}>
+                        品牌 Hub / 快拆 / 延长杆偏置
+                      </label>
+                      <select
+                        id="rig-hub-offset-select"
+                        className={styles.selectInput}
+                        value={matchedHubPreset ? matchedHubPreset.id : 'custom'}
+                        onChange={(e) => {
+                          const hp = WHEEL_HUB_OFFSET_PRESETS.find(
+                            (h) => h.id === e.target.value,
+                          );
+                          if (hp) {
+                            updateWheelStructure({ hubOffsetMm: hp.mm });
+                          }
+                        }}
+                      >
+                        {WHEEL_HUB_OFFSET_PRESETS.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.label} · {h.note}
+                          </option>
+                        ))}
+                        {!matchedHubPreset && (
+                          <option value="custom">
+                            自定义 Hub 偏置 ({curWheel.hubOffsetMm} mm)
+                          </option>
+                        )}
+                      </select>
+                    </div>
+
+                    <PartSliderRow
+                      label="Hub / 快拆轴向偏置"
+                      value={curWheel.hubOffsetMm}
+                      unit="mm"
+                      min={0}
+                      max={120}
+                      step={5}
+                      isManual={
+                        curWheel.hubOffsetMm !== DEFAULT_STEERING_WHEEL_CONFIG.hubOffsetMm
+                      }
+                      recommendedValue={30}
+                      recommendedText="默认 30"
+                      onChange={(v) => updateWheelStructure({ hubOffsetMm: v })}
+                      onReset={() =>
+                        updateWheelStructure({
+                          hubOffsetMm: DEFAULT_STEERING_WHEEL_CONFIG.hubOffsetMm,
+                        })
+                      }
+                    />
+
+                    <p className={styles.fieldNote}>
+                      总轴向偏置 {design.totalWheelOffsetMm} mm（凹度 {design.wheelDishMm} + Hub{' '}
+                      {design.wheelHubOffsetMm} mm）· 基座尾端距眼{' '}
+                      {(design.wheelbaseTailRelEyeMm / 10).toFixed(1)} cm
+                    </p>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className={styles.fieldGroup}>
               <label htmlFor="rig-pedal-select" className={styles.fieldLabel}>
-                踏板几何结构（自动匹配推荐托盘倾角）
+                踏板型号与自身角度区间（3 踏板模型 · 自动联动推荐托盘倾角）
               </label>
               <select
                 id="rig-pedal-select"
@@ -1402,15 +1592,54 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
                 value={state.pedalModelId}
                 onChange={(e) => updatePedalModel(e.target.value as PedalModelId)}
               >
-                {(Object.keys(PEDAL_MODEL_SPECS) as PedalModelId[]).map((pid) => {
-                  const spec = PEDAL_MODEL_SPECS[pid];
-                  return (
-                    <option key={pid} value={pid}>
-                      {spec.name}
-                    </option>
-                  );
-                })}
+                {PEDAL_BRAND_ORDER.map((brand) => (
+                  <optgroup key={brand} label={brand}>
+                    {(Object.keys(PEDAL_MODEL_SPECS) as PedalModelId[])
+                      .filter((pid) => PEDAL_MODEL_SPECS[pid].brand === brand)
+                      .map((pid) => {
+                        const spec = PEDAL_MODEL_SPECS[pid];
+                        return (
+                          <option key={pid} value={pid}>
+                            {spec.name}
+                          </option>
+                        );
+                      })}
+                  </optgroup>
+                ))}
               </select>
+              {design.pedalFaceAngleRangeDeg[1] > design.pedalFaceAngleRangeDeg[0] ? (
+                <>
+                  <PartSliderRow
+                    label={`踏板自身面板倾角（${
+                      design.pedalSpec.angleRangeSource === 'estimated' ? '约 ' : ''
+                    }${design.pedalFaceAngleRangeDeg[0]}°–${design.pedalFaceAngleRangeDeg[1]}°${
+                      design.pedalSpec.angleRangeSource === 'estimated' ? ' · 估算' : ' · 官方标称'
+                    }）`}
+                    value={design.pedalFaceAngleDeg}
+                    unit="°"
+                    min={design.pedalFaceAngleRangeDeg[0]}
+                    max={design.pedalFaceAngleRangeDeg[1]}
+                    step={1}
+                    isManual={
+                      state.structure.pedal.faceAngleDeg !== null &&
+                      state.structure.pedal.faceAngleDeg !== undefined
+                    }
+                    recommendedValue={design.pedalSpec.faceAngleFromDeckDeg}
+                    recommendedText={`出厂 ${design.pedalSpec.faceAngleFromDeckDeg}°`}
+                    onChange={(v) => updatePedalStructure({ faceAngleDeg: v })}
+                    onReset={() => updatePedalStructure({ faceAngleDeg: null })}
+                  />
+                  {design.pedalSpec.angleRangeSource === 'estimated' && (
+                    <p className={styles.fieldNote} style={{ color: '#b45309' }}>
+                      ⚠ 调幅为估算值：厂商未在规格表中公布精确角度区间，实装请以实物调节余量为准。
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className={styles.fieldNote} style={{ color: '#b45309' }}>
+                  该型号踏板自身倾角固定不可调（基准夹角估算约 {design.pedalFaceAngleDeg}°），请在下方「7. 踏板模块」通过托盘倾角适配踝角。
+                </p>
+              )}
               <p className={styles.fieldNote}>{design.pedalSpec.description}</p>
             </div>
           </div>

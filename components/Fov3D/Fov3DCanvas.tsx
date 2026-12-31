@@ -15,17 +15,26 @@ import { CarType, createRacingGameWorld, RacingGameWorld } from './racingScene';
 import { RigPosture, getRigPostureSpec } from './rigs';
 import { createRoomScene, RoomSceneController } from './roomScene';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
+  STEERING_WHEEL_PRESETS,
+  SteeringWheelConfig,
   WHEELBASE_SPECS,
+  WHEEL_DISH_PRESETS,
+  WHEEL_HUB_OFFSET_PRESETS,
   WheelbaseId,
   computeWheelbaseTailDistanceCm,
+  getTotalWheelOffsetMm,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from './wheelbases';
 import type { RigExportState } from '../RigDesigner/blueprintCodec';
 import {
+  FOV3D_WHEEL_CONFIG_KEY,
   RIG_DESIGNER_STORAGE_KEY,
   loadSavedRigFromStorage,
   readUseCustomRigPreference,
+  syncFovWheelConfigToSavedRig,
   syncFovWheelbaseToSavedRig,
   writeUseCustomRigPreference,
 } from '../RigDesigner/rigStorageSync';
@@ -80,6 +89,23 @@ function writeStoredValue(key: string, value: string) {
   }
 }
 
+function readStoredWheelConfig(): SteeringWheelConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_STEERING_WHEEL_CONFIG };
+  try {
+    const raw = window.localStorage.getItem(FOV3D_WHEEL_CONFIG_KEY);
+    if (raw) {
+      return sanitizeSteeringWheelConfig(JSON.parse(raw));
+    }
+    const savedRig = loadSavedRigFromStorage();
+    if (savedRig?.structure?.wheel) {
+      return sanitizeSteeringWheelConfig(savedRig.structure.wheel);
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { ...DEFAULT_STEERING_WHEEL_CONFIG };
+}
+
 const isCameraPreset = (v: string): v is CameraPreset =>
   v === 'orbit' || v === 'driver' || v === 'top' || v === 'side';
 
@@ -132,6 +158,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const [wheelbaseId, setWheelbaseId] = useState<WheelbaseId>(() =>
       readStoredValue(STORAGE_KEY_WHEELBASE, DEFAULT_WHEELBASE_ID, isWheelbaseId),
     );
+    const [wheelConfig, setWheelConfig] = useState<SteeringWheelConfig>(() =>
+      readStoredWheelConfig(),
+    );
     const [savedCustomRig, setSavedCustomRig] = useState<RigExportState | null>(() =>
       loadSavedRigFromStorage(),
     );
@@ -140,6 +169,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     );
     const [customRigDesign, setCustomRigDesign] = useState<SolvedRigGeometry | null>(null);
     const [wbMenuOpen, setWbMenuOpen] = useState<boolean>(false);
+    const [wheelMenuOpen, setWheelMenuOpen] = useState<boolean>(false);
     const [showFovLines, setShowFovLines] = useState<boolean>(true);
     const [showFootprint, setShowFootprint] = useState<boolean>(true);
     const [footprintAngleDeg, setFootprintAngleDeg] = useState<number>(0);
@@ -149,6 +179,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const [wheelbaseColliding, setWheelbaseColliding] = useState<boolean>(false);
     const wbDropdownRef = useRef<HTMLDivElement>(null);
     const wbMenuRef = useRef<HTMLDivElement>(null);
+    const wheelDropdownRef = useRef<HTMLDivElement>(null);
     const wbScrollTopRef = useRef<number>(0);
     const lastSavedRigRawRef = useRef<string | null>(
       typeof window !== 'undefined' ? window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY) : null,
@@ -587,6 +618,30 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [wheelbaseId]);
 
+    // Sync selected steering wheel diameter, dish, and brand hub offset & persist locally
+    useEffect(() => {
+      try {
+        window.localStorage.setItem(FOV3D_WHEEL_CONFIG_KEY, JSON.stringify(wheelConfig));
+      } catch {
+        // Ignore storage errors
+      }
+      if (savedCustomRig && useCustomRig) {
+        syncFovWheelConfigToSavedRig(wheelConfig);
+        lastSavedRigRawRef.current = window.localStorage.getItem(RIG_DESIGNER_STORAGE_KEY);
+      }
+      const roomCtrl = roomCtrlRef.current;
+      if (!roomCtrl) return;
+      const res = roomCtrl.updateWheelConfig(wheelConfig);
+      setWheelbaseColliding(res.wheelbaseColliding);
+      if (res.design) {
+        setCustomRigDesign(res.design);
+      }
+      setFootprintState(roomCtrl.getFootprintState());
+      shadowDirtyRef.current = true;
+      sceneDirtyRef.current = true;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [wheelConfig]);
+
     // Sync custom rig from /rig-designer localStorage toggle
     useEffect(() => {
       if (savedCustomRig) {
@@ -595,7 +650,16 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       const roomCtrl = roomCtrlRef.current;
       if (!roomCtrl) return;
       const activeRig =
-        savedCustomRig && useCustomRig ? { ...savedCustomRig, wheelbaseId } : null;
+        savedCustomRig && useCustomRig
+          ? {
+              ...savedCustomRig,
+              wheelbaseId,
+              structure: {
+                ...savedCustomRig.structure,
+                wheel: wheelConfig,
+              },
+            }
+          : null;
       const b = roomCtrl.setCustomRig(activeRig);
       setCustomRigDesign(b?.design ?? null);
       setFootprintState(roomCtrl.getFootprintState());
@@ -624,6 +688,9 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
         setSavedCustomRig(latest);
         if (latest) {
           setUseCustomRig(readUseCustomRigPreference(true));
+          if (latest.structure?.wheel) {
+            setWheelConfig(sanitizeSteeringWheelConfig(latest.structure.wheel));
+          }
         }
       };
       window.addEventListener('storage', refreshCustomRig);
@@ -656,17 +723,28 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rigPosture]);
 
-    // Close wheelbase dropdown when clicking outside
+    // Close wheelbase & steering wheel dropdowns when clicking outside
     useEffect(() => {
-      if (!wbMenuOpen) return;
+      if (!wbMenuOpen && !wheelMenuOpen) return;
       const onPointerDown = (e: PointerEvent) => {
-        if (wbDropdownRef.current && !wbDropdownRef.current.contains(e.target as Node)) {
+        if (
+          wbMenuOpen &&
+          wbDropdownRef.current &&
+          !wbDropdownRef.current.contains(e.target as Node)
+        ) {
           setWbMenuOpen(false);
+        }
+        if (
+          wheelMenuOpen &&
+          wheelDropdownRef.current &&
+          !wheelDropdownRef.current.contains(e.target as Node)
+        ) {
+          setWheelMenuOpen(false);
         }
       };
       window.addEventListener('pointerdown', onPointerDown);
       return () => window.removeEventListener('pointerdown', onPointerDown);
-    }, [wbMenuOpen]);
+    }, [wbMenuOpen, wheelMenuOpen]);
 
     // Preserve wheelbase dropdown scroll position across open/close cycles
     useLayoutEffect(() => {
@@ -699,10 +777,15 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
     const matchedVrPreset = VR_FOV_PRESETS.find((p) => p.hFov === driverHFov);
     const activeRigSpec = getRigPostureSpec(rigPosture);
     const activeWheelbase = getWheelbaseSpec(wheelbaseId);
-    const activeWbTailCm = computeWheelbaseTailDistanceCm(
-      activeWheelbase,
-      activeRigSpec.wheelTiltRad,
-    );
+    const totalWheelOffsetMm = getTotalWheelOffsetMm(wheelConfig);
+    const activeWbTailCm =
+      savedCustomRig && useCustomRig && customRigDesign
+        ? customRigDesign.wheelbaseTailRelEyeMm / 10
+        : computeWheelbaseTailDistanceCm(
+            activeWheelbase,
+            activeRigSpec.wheelTiltRad,
+            wheelConfig,
+          );
     const wheelbaseBrands = Array.from(new Set(WHEELBASE_SPECS.map((w) => w.brand)));
 
     return (
@@ -775,7 +858,10 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
               <button
                 type="button"
                 className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wbMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}${wheelbaseColliding ? ` ${styles.wbTriggerBtnWarn}` : ''}`}
-                onClick={() => setWbMenuOpen((open) => !open)}
+                onClick={() => {
+                  setWbMenuOpen((open) => !open);
+                  setWheelMenuOpen(false);
+                }}
                 aria-expanded={wbMenuOpen}
                 aria-haspopup="listbox"
                 title={`${activeWheelbase.name} (${activeWheelbase.totalLengthMm}×${activeWheelbase.widthMm}×${activeWheelbase.heightMm} mm · ${t('wheelbaseTail')} ${activeWbTailCm.toFixed(1)} cm)`}
@@ -807,6 +893,7 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                         const tailCm = computeWheelbaseTailDistanceCm(
                           wb,
                           activeRigSpec.wheelTiltRad,
+                          wheelConfig,
                         );
                         const isSelected = wb.id === wheelbaseId;
                         return (
@@ -841,6 +928,170 @@ export const Fov3DCanvas = forwardRef<Fov3DCanvasHandle, Fov3DCanvasProps>(
                       })}
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Steering wheel diameter, dish & brand hub offset popover */}
+            <div
+              ref={wheelDropdownRef}
+              className={styles.wbDropdown}
+              onPointerDown={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className={`${styles.pillBtn} ${styles.wbTriggerBtn}${wheelMenuOpen ? ` ${styles.wbTriggerBtnOpen}` : ''}`}
+                onClick={() => {
+                  setWheelMenuOpen((open) => !open);
+                  setWbMenuOpen(false);
+                }}
+                aria-expanded={wheelMenuOpen}
+                title={`Wheel ${wheelConfig.diameterMm}mm · Dish ${wheelConfig.dishMm}mm + Hub ${wheelConfig.hubOffsetMm}mm`}
+              >
+                <span>Ø{wheelConfig.diameterMm}mm</span>
+                <span className={styles.wbTriggerMeta}>
+                  {wheelConfig.dishMm > 0 ? `凹${wheelConfig.dishMm}+` : ''}Hub {wheelConfig.hubOffsetMm}
+                </span>
+                <span className={styles.wbChevron}>{wheelMenuOpen ? '▴' : '▾'}</span>
+              </button>
+
+              {wheelMenuOpen && (
+                <div className={styles.wheelMenu}>
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wbGroupLabel}>方向盘预设 / Rim Presets</div>
+                    <div className={styles.wheelPresetGrid}>
+                      {STEERING_WHEEL_PRESETS.map((p) => {
+                        const active =
+                          wheelConfig.diameterMm === p.diameterMm &&
+                          wheelConfig.dishMm === p.dishMm &&
+                          wheelConfig.hubOffsetMm === p.hubOffsetMm;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`${styles.wheelChip}${active ? ` ${styles.wheelChipActive}` : ''}`}
+                            onClick={() =>
+                              setWheelConfig({
+                                diameterMm: p.diameterMm,
+                                dishMm: p.dishMm,
+                                hubOffsetMm: p.hubOffsetMm,
+                              })
+                            }
+                            title={`${p.label} · ${p.note}`}
+                          >
+                            {p.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>盘径 / Diameter</span>
+                      <strong>{wheelConfig.diameterMm} mm</strong>
+                    </div>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={260}
+                      max={360}
+                      step={5}
+                      value={wheelConfig.diameterMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          diameterMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>凹度 / Dish Offset</span>
+                      <strong>{wheelConfig.dishMm} mm</strong>
+                    </div>
+                    <div className={styles.wheelChipRow}>
+                      {WHEEL_DISH_PRESETS.map((dp) => (
+                        <button
+                          key={dp.id}
+                          type="button"
+                          className={`${styles.wheelChip}${wheelConfig.dishMm === dp.mm ? ` ${styles.wheelChipActive}` : ''}`}
+                          onClick={() =>
+                            setWheelConfig((prev) => ({ ...prev, dishMm: dp.mm }))
+                          }
+                        >
+                          {dp.label} {dp.mm}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={0}
+                      max={95}
+                      step={5}
+                      value={wheelConfig.dishMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          dishMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelMenuSection}>
+                    <div className={styles.wheelSliderHead}>
+                      <span>品牌 Hub / Spacer</span>
+                      <strong>{wheelConfig.hubOffsetMm} mm</strong>
+                    </div>
+                    <select
+                      className={styles.wheelHubSelect}
+                      value={
+                        WHEEL_HUB_OFFSET_PRESETS.find((h) => h.mm === wheelConfig.hubOffsetMm)
+                          ?.id ?? 'custom'
+                      }
+                      onChange={(e) => {
+                        const hp = WHEEL_HUB_OFFSET_PRESETS.find(
+                          (h) => h.id === e.target.value,
+                        );
+                        if (hp) {
+                          setWheelConfig((prev) => ({ ...prev, hubOffsetMm: hp.mm }));
+                        }
+                      }}
+                    >
+                      {WHEEL_HUB_OFFSET_PRESETS.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.label}
+                        </option>
+                      ))}
+                      {!WHEEL_HUB_OFFSET_PRESETS.some(
+                        (h) => h.mm === wheelConfig.hubOffsetMm,
+                      ) && <option value="custom">自定义 ({wheelConfig.hubOffsetMm}mm)</option>}
+                    </select>
+                    <input
+                      type="range"
+                      className={styles.wheelRange}
+                      min={0}
+                      max={120}
+                      step={5}
+                      value={wheelConfig.hubOffsetMm}
+                      onChange={(e) =>
+                        setWheelConfig((prev) => ({
+                          ...prev,
+                          hubOffsetMm: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.wheelSummaryFoot}>
+                    总偏置 {totalWheelOffsetMm} mm · {t('wheelbaseTail')}{' '}
+                    {activeWbTailCm.toFixed(1)} cm
+                  </div>
                 </div>
               )}
             </div>

@@ -28,10 +28,13 @@ import {
   getRigPostureSpec,
 } from './rigs';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
+  SteeringWheelConfig,
   WheelbaseId,
   buildWheelbaseAndDeckGroup,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from './wheelbases';
 import type { RigExportState } from '../RigDesigner/blueprintCodec';
 import {
@@ -60,6 +63,10 @@ export interface RoomSceneController {
     wheelbaseColliding: boolean;
   };
   updateWheelbase: (wheelbaseId: WheelbaseId) => boolean;
+  updateWheelConfig: (wheelConfig: SteeringWheelConfig) => {
+    wheelbaseColliding: boolean;
+    design: SolvedRigGeometry | null;
+  };
   updateRigPosture: (posture: RigPosture) => {
     boundingCenter: THREE.Vector3;
     boundingRadius: number;
@@ -245,6 +252,7 @@ export function createRoomScene(
 
   let currentRigPosture: RigPosture = DEFAULT_RIG_POSTURE;
   let currentWheelbaseId: WheelbaseId = DEFAULT_WHEELBASE_ID;
+  let currentWheelConfig: SteeringWheelConfig = { ...DEFAULT_STEERING_WHEEL_CONFIG };
   let activeCustomRig: RigExportState | null = null;
   let activeCustomDesign: SolvedRigGeometry | null = null;
   let currentMonitorParams: Fov3DParams | null = null;
@@ -502,7 +510,10 @@ export function createRoomScene(
         activeCustomRig.overrides,
         activeCustomRig.pedalModelId,
         DEFAULT_RIG_MOTION_SIM,
-        activeCustomRig.structure,
+        {
+          ...activeCustomRig.structure,
+          wheel: currentWheelConfig,
+        },
       );
       const built = buildParametricRigSceneParts(
         activeCustomDesign,
@@ -579,10 +590,22 @@ export function createRoomScene(
       },
       rigSpec.wheelOffsetY,
       rigSpec.wheelTiltRad,
+      true,
+      0,
+      currentWheelConfig,
     );
     wheelbaseGroup.add(built);
     rebuildFootprint();
     return checkAndApplyWheelbaseCollision();
+  };
+
+  const updateWheelConfig = (wheelConfig: SteeringWheelConfig) => {
+    currentWheelConfig = sanitizeSteeringWheelConfig(wheelConfig);
+    const colliding = updateWheelbase(currentWheelbaseId);
+    return {
+      wheelbaseColliding: colliding,
+      design: activeCustomDesign,
+    };
   };
 
   // Build initial default rig posture (GT3) & wheelbase (Simagic Alpha)
@@ -950,6 +973,7 @@ export function createRoomScene(
     activeCustomRig = rigState;
     if (rigState) {
       currentWheelbaseId = rigState.wheelbaseId;
+      currentWheelConfig = sanitizeSteeringWheelConfig(rigState.structure?.wheel);
     }
     rebuildRigAndDriver();
     if (!rigState) {
@@ -1017,6 +1041,7 @@ export function createRoomScene(
     setDimensionMode,
     updateMonitors,
     updateWheelbase,
+    updateWheelConfig,
     updateRigPosture,
     setCustomRig,
     dispose,

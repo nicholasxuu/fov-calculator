@@ -1,4 +1,8 @@
-import { WheelbaseId } from '../Fov3D/wheelbases';
+import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
+  SteeringWheelConfig,
+  WheelbaseId,
+} from '../Fov3D/wheelbases';
 
 export type ProfileSeriesId = '3090' | '4080';
 export type ProfileFinish = 'silver' | 'black';
@@ -81,12 +85,15 @@ export type PedalDeckType = 'profile-box' | 'premade-plate';
 export interface PedalModuleConfig {
   supportType: PedalSupportType;
   deckType: PedalDeckType;
+  /** Optional user-adjusted pedal face angle within the selected pedal's own mechanical range (deg; null = factory default) */
+  faceAngleDeg?: number | null;
 }
 
 export interface RigStructureConfig {
   seat: SeatModuleConfig;
   upright: UprightModuleConfig;
   pedal: PedalModuleConfig;
+  wheel?: SteeringWheelConfig;
 }
 
 export const DEFAULT_RIG_STRUCTURE_CONFIG: RigStructureConfig = {
@@ -106,7 +113,9 @@ export const DEFAULT_RIG_STRUCTURE_CONFIG: RigStructureConfig = {
   pedal: {
     supportType: 'four-posts',
     deckType: 'profile-box',
+    faceAngleDeg: null,
   },
+  wheel: { ...DEFAULT_STEERING_WHEEL_CONFIG },
 };
 
 export type BomModuleId = 'chassis' | 'seat' | 'wheelbase' | 'pedal';
@@ -118,14 +127,46 @@ export const BOM_MODULE_LABELS: Record<BomModuleId, string> = {
   pedal: '踏板模块',
 };
 
-export type PedalModelId = 'simagic-p2000' | 'moza-srp' | 'heusinkveld-sprint';
+export type PedalModelId =
+  | 'simagic-p500'
+  | 'simagic-p700'
+  | 'simagic-p1000'
+  | 'simagic-p2000'
+  | 'simagic-p-active'
+  | 'moza-srp'
+  | 'moza-srp2'
+  | 'moza-crp'
+  | 'moza-mbooster'
+  | 'conspit-cpp-apex'
+  | 'conspit-cpp-lite'
+  | 'conspit-cpp-evo'
+  | 'logitech-g29'
+  | 'logitech-rs'
+  | 'thrustmaster-t3pa'
+  | 'thrustmaster-raceline'
+  | 'fanatec-v3'
+  | 'fanatec-csl'
+  | 'fanatec-csl-elite'
+  | 'fanatec-podium'
+  | 'heusinkveld-sprint'
+  | 'heusinkveld-ultimate'
+  | 'simucube-active-pro'
+  | 'simucube-active-ultimate'
+  | 'simucube-throttle';
+
+export type PedalAngleRangeSource = 'official' | 'fixed-official' | 'estimated';
 
 export interface PedalModelSpec {
   id: PedalModelId;
+  brand: string;
   name: string;
   shortName: string;
-  /** Angle of pedal arm/face relative to the pedal baseplate (deg): 90 = perpendicular, 70 = angled 20° forward */
+  /** Default angle of pedal face relative to the pedal baseplate (deg): 90 = perpendicular, 70 = angled 20° forward */
   faceAngleFromDeckDeg: number;
+  /** Mechanical pedal face/arm angle adjustment range relative to baseplate [minDeg, maxDeg] (min===max means fixed) */
+  faceAngleRangeDeg: [number, number];
+  /** Provenance of the mechanical angle range: 'official' = published degrees, 'fixed-official' = confirmed fixed, 'estimated' = unpublished exact degrees */
+  angleRangeSource: PedalAngleRangeSource;
   /** Pedal arm length from hinge to top of pad (mm) */
   armHeightMm: number;
   /** Distance from hinge along pedal arm to foot ball contact center (mm) */
@@ -144,11 +185,66 @@ export interface PedalModelSpec {
 }
 
 export const PEDAL_MODEL_SPECS: Record<PedalModelId, PedalModelSpec> = {
+  // === Simagic ===
+  'simagic-p500': {
+    id: 'simagic-p500',
+    brand: 'Simagic',
+    name: 'Simagic P500（约 72°–90° · 估算）',
+    shortName: 'Simagic P500 · ~72–90°',
+    faceAngleFromDeckDeg: 80,
+    faceAngleRangeDeg: [72, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 200,
+    padCenterHeightMm: 146,
+    heelRestHeightMm: 20,
+    pivotZOffsetMm: 82,
+    maxSwingDeg: 19,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 10, gt3: 12, formula: 16 },
+    description: '【估算区间】厂商未公布精确度数，CNC 多孔位面板可调；按结构估算约 72°–90°（前倾 0°–18°）',
+  },
+  'simagic-p700': {
+    id: 'simagic-p700',
+    brand: 'Simagic',
+    name: 'Simagic P700（约 75°–90° · 估算）',
+    shortName: 'Simagic P700 · ~75–90°',
+    faceAngleFromDeckDeg: 84,
+    faceAngleRangeDeg: [75, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 206,
+    padCenterHeightMm: 152,
+    heelRestHeightMm: 22,
+    pivotZOffsetMm: 86,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 11,
+    recommendedDeckTiltDeg: { rally: 6, gt3: 8, formula: 14 },
+    description: '【估算区间】厂商未公布精确度数，默认偏直立，按面板结构估算约 75°–90°（约 15°）',
+  },
+  'simagic-p1000': {
+    id: 'simagic-p1000',
+    brand: 'Simagic',
+    name: 'Simagic P1000（约 80°–90° · 估算）',
+    shortName: 'Simagic P1000 · ~80–90°',
+    faceAngleFromDeckDeg: 86,
+    faceAngleRangeDeg: [80, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 212,
+    padCenterHeightMm: 155,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 10,
+    recommendedDeckTiltDeg: { rally: 4, gt3: 6, formula: 12 },
+    description: '【估算区间】厂商未公布精确度数，原厂极偏直立接近 90°，按评测与面板滑槽估算约 80°–90°（约 10°）',
+  },
   'simagic-p2000': {
     id: 'simagic-p2000',
-    name: 'Simagic P2000（垂直立式 · 90°）',
-    shortName: 'P2000 · 90°立式',
+    brand: 'Simagic',
+    name: 'Simagic P2000（约 84°–90° · 估算）',
+    shortName: 'Simagic P2000 · ~84–90°',
     faceAngleFromDeckDeg: 90,
+    faceAngleRangeDeg: [84, 90],
+    angleRangeSource: 'estimated',
     armHeightMm: 215,
     padCenterHeightMm: 158,
     heelRestHeightMm: 26,
@@ -156,27 +252,300 @@ export const PEDAL_MODEL_SPECS: Record<PedalModelId, PedalModelSpec> = {
     maxSwingDeg: 18,
     brakeMaxSwingDeg: 10,
     recommendedDeckTiltDeg: { rally: 4, gt3: 4, formula: 10 },
-    description: '踏板面与底板 90° 垂直，自动按坐姿计算托盘倾角（支持负角前倾）使脚底与小腿呈 90°',
+    description: '【估算区间】厂商未公布精确度数，液压立式默认近 90° 垂直底板，面板仅支持小幅微调（估算约 84°–90°）',
   },
+  'simagic-p-active': {
+    id: 'simagic-p-active',
+    brand: 'Simagic',
+    name: 'Simagic 主动踏板 P-Active（60°–90° · 官方 30°）',
+    shortName: 'Simagic P-Active · 60–90°',
+    faceAngleFromDeckDeg: 80,
+    faceAngleRangeDeg: [60, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 216,
+    padCenterHeightMm: 158,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】0°–30° 宽幅软硬件角度调节（60°–90°）+ 高支点连杆几何，行程与起始角均支持自定义',
+  },
+
+  // === MOZA ===
   'moza-srp': {
     id: 'moza-srp',
-    name: 'Moza SR-P（斜置踏板 · 70°）',
-    shortName: 'Moza SR-P · 70°斜置',
-    faceAngleFromDeckDeg: 70,
+    brand: 'MOZA',
+    name: 'MOZA SR-P（约 70°–80° · 估算）',
+    shortName: 'MOZA SR-P · ~70–80°',
+    faceAngleFromDeckDeg: 75,
+    faceAngleRangeDeg: [70, 80],
+    angleRangeSource: 'estimated',
     armHeightMm: 192,
     padCenterHeightMm: 142,
     heelRestHeightMm: 18,
     pivotZOffsetMm: 78,
     maxSwingDeg: 21,
     brakeMaxSwingDeg: 15,
-    recommendedDeckTiltDeg: { rally: 15, gt3: 18, formula: 25 },
-    description: '踏板面与底板约 70° 夹角（自带 20° 前倾），自动按坐姿计算托盘倾角使脚底与小腿呈 90°',
+    recommendedDeckTiltDeg: { rally: 14, gt3: 16, formula: 22 },
+    description: '【估算区间】厂商未公布精确度数；社区实测平放前倾约 15°（75° 夹角），按面板孔位估算微调约 70°–80°',
   },
+  'moza-srp2': {
+    id: 'moza-srp2',
+    brand: 'MOZA',
+    name: 'MOZA SR-P2（65°–80° · 官方 10°/25°）',
+    shortName: 'MOZA SR-P2 · 65–80°',
+    faceAngleFromDeckDeg: 75,
+    faceAngleRangeDeg: [65, 80],
+    angleRangeSource: 'official',
+    armHeightMm: 196,
+    padCenterHeightMm: 145,
+    heelRestHeightMm: 20,
+    pivotZOffsetMm: 80,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 14,
+    recommendedDeckTiltDeg: { rally: 12, gt3: 15, formula: 20 },
+    description: '【官方标称】10° / 25° 角度设定（对应与底板夹角 80° / 65°，跨度 15°），兼顾地面与支架安装',
+  },
+  'moza-crp': {
+    id: 'moza-crp',
+    brand: 'MOZA',
+    name: 'MOZA CRP / CRP2（约 75°–90° · 估算）',
+    shortName: 'MOZA CRP/CRP2 · ~75–90°',
+    faceAngleFromDeckDeg: 85,
+    faceAngleRangeDeg: [75, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 210,
+    padCenterHeightMm: 154,
+    heelRestHeightMm: 22,
+    pivotZOffsetMm: 86,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 6, gt3: 8, formula: 14 },
+    description: '【估算区间】厂商仅公布行程角（15°–25°），未公布面板倾角精确范围；侧面螺丝无级可调，估算约 75°–90°',
+  },
+  'moza-mbooster': {
+    id: 'moza-mbooster',
+    brand: 'MOZA',
+    name: 'MOZA mBooster 主动踏板（约 72°–92° · 估算）',
+    shortName: 'MOZA mBooster · ~72–92°',
+    faceAngleFromDeckDeg: 85,
+    faceAngleRangeDeg: [72, 92],
+    angleRangeSource: 'estimated',
+    armHeightMm: 215,
+    padCenterHeightMm: 156,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 6, gt3: 8, formula: 14 },
+    description: '【估算区间】厂商未公布面板倾角精确度数；侧面螺丝可无级调节面板倾角（估算约 72°–92°），行程由软件定义',
+  },
+
+  // === Conspit ===
+  'conspit-cpp-apex': {
+    id: 'conspit-cpp-apex',
+    brand: 'Conspit',
+    name: 'Conspit CPP Apex（75°–90° · 官方 15°）',
+    shortName: 'CPP Apex · 75–90°',
+    faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [75, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 212,
+    padCenterHeightMm: 154,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 86,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 11,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】0°–15° 面板倾角调节（75°–90°）：方程式推荐 85°–90°（0°–5°），GT 推荐 75°–85°（5°–15°）',
+  },
+  'conspit-cpp-lite': {
+    id: 'conspit-cpp-lite',
+    brand: 'Conspit',
+    name: 'Conspit CPP Lite（75°–90° · 官方 15°）',
+    shortName: 'CPP Lite · 75–90°',
+    faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [75, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 208,
+    padCenterHeightMm: 152,
+    heelRestHeightMm: 22,
+    pivotZOffsetMm: 85,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 11,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】0°–15° 面板倾角调节（75°–90°）：方程式推荐 85°–90°（0°–5°），GT 推荐 75°–85°（5°–15°）',
+  },
+  'conspit-cpp-evo': {
+    id: 'conspit-cpp-evo',
+    brand: 'Conspit',
+    name: 'Conspit CPP Evo（75°–90° · 官方 15°）',
+    shortName: 'CPP Evo · 75–90°',
+    faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [75, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 214,
+    padCenterHeightMm: 156,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 10,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】旗舰液压系列，0°–15° 面板倾角调节（75°–90°）：方程式 0°–5°、GT 5°–15°',
+  },
+
+  // === Logitech ===
+  'logitech-g29': {
+    id: 'logitech-g29',
+    brand: 'Logitech',
+    name: 'Logitech G29 / G923（固定 ~65° · 不可调）',
+    shortName: 'Logitech G29 · 固定~65°',
+    faceAngleFromDeckDeg: 65,
+    faceAngleRangeDeg: [65, 65],
+    angleRangeSource: 'fixed-official',
+    armHeightMm: 175,
+    padCenterHeightMm: 128,
+    heelRestHeightMm: 16,
+    pivotZOffsetMm: 72,
+    maxSwingDeg: 22,
+    brakeMaxSwingDeg: 16,
+    recommendedDeckTiltDeg: { rally: 18, gt3: 22, formula: 28 },
+    description: '【固定不可调 · 基准角估算】一体斜置塑胶底座不可调角（出厂夹角估算约 65°），必须靠支架托盘整体倾角适配',
+  },
+  'logitech-rs': {
+    id: 'logitech-rs',
+    brand: 'Logitech',
+    name: 'Logitech RS Pedals / RS50（固定 ~72° · 不可调）',
+    shortName: 'Logitech RS · 固定~72°',
+    faceAngleFromDeckDeg: 72,
+    faceAngleRangeDeg: [72, 72],
+    angleRangeSource: 'fixed-official',
+    armHeightMm: 195,
+    padCenterHeightMm: 142,
+    heelRestHeightMm: 20,
+    pivotZOffsetMm: 78,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 13,
+    recommendedDeckTiltDeg: { rally: 14, gt3: 16, formula: 22 },
+    description: '【固定不可调 · 基准角估算】RS50 配套 75kg 压力传感踏板，仅支持横向调间距，面板倾角固定（估算约 72°）',
+  },
+
+  // === Thrustmaster ===
+  'thrustmaster-t3pa': {
+    id: 'thrustmaster-t3pa',
+    brand: 'Thrustmaster',
+    name: 'Thrustmaster T3PA（2档 · 约 65°–72° 估算）',
+    shortName: 'T3PA · ~65–72°',
+    faceAngleFromDeckDeg: 68,
+    faceAngleRangeDeg: [65, 72],
+    angleRangeSource: 'estimated',
+    armHeightMm: 185,
+    padCenterHeightMm: 136,
+    heelRestHeightMm: 18,
+    pivotZOffsetMm: 75,
+    maxSwingDeg: 22,
+    brakeMaxSwingDeg: 16,
+    recommendedDeckTiltDeg: { rally: 16, gt3: 20, formula: 26 },
+    description: '【估算区间】官方仅标明背面支块 2 档倾角、未公布精确度数，按结构估算约 65° / 72°（跨度约 7°）',
+  },
+  'thrustmaster-raceline': {
+    id: 'thrustmaster-raceline',
+    brand: 'Thrustmaster',
+    name: 'Thrustmaster Raceline（3档 · 约 66°–78° 估算）',
+    shortName: 'Raceline · ~66–78°',
+    faceAngleFromDeckDeg: 72,
+    faceAngleRangeDeg: [66, 78],
+    angleRangeSource: 'estimated',
+    armHeightMm: 182,
+    padCenterHeightMm: 136,
+    heelRestHeightMm: 18,
+    pivotZOffsetMm: 76,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 14,
+    recommendedDeckTiltDeg: { rally: 14, gt3: 16, formula: 22 },
+    description: '【估算区间】官方仅标明背面 3 档卡槽调节、未公布精确度数，按结构估算约 66° / 72° / 78°（跨度约 12°）',
+  },
+
+  // === Fanatec ===
+  'fanatec-v3': {
+    id: 'fanatec-v3',
+    brand: 'Fanatec',
+    name: 'Fanatec ClubSport V3（约 70°–86° · 估算）',
+    shortName: 'Fanatec V3 · ~70–86°',
+    faceAngleFromDeckDeg: 78,
+    faceAngleRangeDeg: [70, 86],
+    angleRangeSource: 'estimated',
+    armHeightMm: 202,
+    padCenterHeightMm: 148,
+    heelRestHeightMm: 22,
+    pivotZOffsetMm: 84,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 10, gt3: 12, formula: 18 },
+    description: '【估算区间】厂商未公布精确度数；踏板臂固定，通过 D 型面板垫块与加长杆调节面板倾角，估算约 70°–86°',
+  },
+  'fanatec-csl': {
+    id: 'fanatec-csl',
+    brand: 'Fanatec',
+    name: 'Fanatec CSL Pedals（约 72°–76° · 估算）',
+    shortName: 'Fanatec CSL · ~72–76°',
+    faceAngleFromDeckDeg: 72,
+    faceAngleRangeDeg: [72, 76],
+    angleRangeSource: 'estimated',
+    armHeightMm: 190,
+    padCenterHeightMm: 140,
+    heelRestHeightMm: 18,
+    pivotZOffsetMm: 78,
+    maxSwingDeg: 21,
+    brakeMaxSwingDeg: 13,
+    recommendedDeckTiltDeg: { rally: 14, gt3: 16, formula: 22 },
+    description: '【估算区间】厂商未公布精确度数；默认固定约 72°，仅搭配金属 Tuning Kit 时可微调约 4°（估算 72°–76°）',
+  },
+  'fanatec-csl-elite': {
+    id: 'fanatec-csl-elite',
+    brand: 'Fanatec',
+    name: 'Fanatec CSL Elite V2（固定 ~78° · 不可调）',
+    shortName: 'CSL Elite V2 · 固定~78°',
+    faceAngleFromDeckDeg: 78,
+    faceAngleRangeDeg: [78, 78],
+    angleRangeSource: 'fixed-official',
+    armHeightMm: 198,
+    padCenterHeightMm: 146,
+    heelRestHeightMm: 20,
+    pivotZOffsetMm: 82,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 10, gt3: 12, formula: 18 },
+    description: '【固定不可调 · 基准角估算】原厂不支持踏板臂或面板倾角调节（铸铝框架夹角估算约 78°），需靠托盘倾角匹配',
+  },
+  'fanatec-podium': {
+    id: 'fanatec-podium',
+    brand: 'Fanatec',
+    name: 'Fanatec Podium Pedals（约 70°–92° · 估算）',
+    shortName: 'Fanatec Podium · ~70–92°',
+    faceAngleFromDeckDeg: 84,
+    faceAngleRangeDeg: [70, 92],
+    angleRangeSource: 'estimated',
+    armHeightMm: 214,
+    padCenterHeightMm: 156,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 19,
+    brakeMaxSwingDeg: 10,
+    recommendedDeckTiltDeg: { rally: 6, gt3: 8, formula: 14 },
+    description: '【估算区间】厂商说明锻造铝臂带多孔位调角但未公布精确度数，按结构估算约 70°–92°（调幅约 22°）',
+  },
+
+  // === Heusinkveld (HE) ===
   'heusinkveld-sprint': {
     id: 'heusinkveld-sprint',
-    name: 'Heusinkveld Sprint / P1000（82° 微倾）',
-    shortName: 'Sprint / P1000 · 82°',
+    brand: 'Heusinkveld (HE)',
+    name: 'Heusinkveld Sprint（65°–95° · 官方 30°）',
+    shortName: 'HE Sprint · 65–95°',
     faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [65, 95],
+    angleRangeSource: 'official',
     armHeightMm: 205,
     padCenterHeightMm: 150,
     heelRestHeightMm: 22,
@@ -184,9 +553,90 @@ export const PEDAL_MODEL_SPECS: Record<PedalModelId, PedalModelSpec> = {
     maxSwingDeg: 19,
     brakeMaxSwingDeg: 11,
     recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 16 },
-    description: '踏板面与底板约 82°（自带 8° 前倾），自动按坐姿计算托盘倾角使脚底与小腿呈 90°',
+    description: '【官方标称】30° 超宽调节区间（-25° 前倾至 +5° 后仰，即 65°–95°），几乎无需大倾角托盘即可覆盖全坐姿',
+  },
+  'heusinkveld-ultimate': {
+    id: 'heusinkveld-ultimate',
+    brand: 'Heusinkveld (HE)',
+    name: 'Heusinkveld Ultimate+（约 65°–90° · 估算）',
+    shortName: 'HE Ultimate+ · ~65–90°',
+    faceAngleFromDeckDeg: 84,
+    faceAngleRangeDeg: [65, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 216,
+    padCenterHeightMm: 158,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 18,
+    brakeMaxSwingDeg: 10,
+    recommendedDeckTiltDeg: { rally: 6, gt3: 8, formula: 14 },
+    description: '【估算区间】官网未单列精确度数，参考 Sprint 结构与评测常用区间估算约 65°–90°（约 25°）',
+  },
+
+  // === Simucube ===
+  'simucube-active-pro': {
+    id: 'simucube-active-pro',
+    brand: 'Simucube',
+    name: 'Simucube ActivePedal Pro（72°–90° · 官方 18°）',
+    shortName: 'SC Active Pro · 72–90°',
+    faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [72, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 215,
+    padCenterHeightMm: 156,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 90,
+    maxSwingDeg: 19,
+    brakeMaxSwingDeg: 11,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】18° 机械面板倾角调节（72°–90°），行程、刹车力与 ABS/TC 触觉反馈全软件可调',
+  },
+  'simucube-active-ultimate': {
+    id: 'simucube-active-ultimate',
+    brand: 'Simucube',
+    name: 'Simucube ActivePedal Ultimate（72°–90° · 官方 18°）',
+    shortName: 'SC Active Ult · 72–90°',
+    faceAngleFromDeckDeg: 82,
+    faceAngleRangeDeg: [72, 90],
+    angleRangeSource: 'official',
+    armHeightMm: 218,
+    padCenterHeightMm: 158,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 92,
+    maxSwingDeg: 19,
+    brakeMaxSwingDeg: 10,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【官方标称】旗舰主动踏板，18° 机械面板倾角调节（72°–90°），最高 170 kg 伺服力反馈',
+  },
+  'simucube-throttle': {
+    id: 'simucube-throttle',
+    brand: 'Simucube',
+    name: 'Simucube Throttle / Co-Pedal（约 72°–90° · 估算）',
+    shortName: 'SC Throttle · ~72–90°',
+    faceAngleFromDeckDeg: 80,
+    faceAngleRangeDeg: [72, 90],
+    angleRangeSource: 'estimated',
+    armHeightMm: 212,
+    padCenterHeightMm: 154,
+    heelRestHeightMm: 24,
+    pivotZOffsetMm: 88,
+    maxSwingDeg: 20,
+    brakeMaxSwingDeg: 12,
+    recommendedDeckTiltDeg: { rally: 8, gt3: 10, formula: 15 },
+    description: '【估算区间】官方标称休止角 4°–14°，总面板夹角按匹配 ActivePedal 区间估算约 72°–90°',
   },
 };
+
+export const PEDAL_BRAND_ORDER: string[] = [
+  'Simagic',
+  'MOZA',
+  'Conspit',
+  'Logitech',
+  'Thrustmaster',
+  'Fanatec',
+  'Heusinkveld (HE)',
+  'Simucube',
+];
 
 export interface DriverAnthropometrics {
   heightCm: number;       // 150 - 205 cm
@@ -467,8 +917,13 @@ export interface SolvedRigGeometry {
   wheelDeckBottomYMm: number;
   wheelbaseTiltDeg: number;        // Adapter bracket tilt angle (deg)
   wheelbaseTiltRad: number;
-  wheelRimCenterYMm: number;       // 320 mm steering wheel rim center Y
-  wheelRimCenterZMm: number;       // 320 mm steering wheel rim center Z
+  wheelRimCenterYMm: number;       // Steering wheel rim center Y (diameter- & offset-aware)
+  wheelRimCenterZMm: number;       // Steering wheel rim center Z (diameter- & offset-aware)
+  wheelDiameterMm: number;         // Selected outer steering wheel rim diameter (260 - 360 mm)
+  wheelDishMm: number;             // Rim cone dish depth (0 - 95 mm)
+  wheelHubOffsetMm: number;        // Wheel-side brand hub / QR / spacer axial offset (0 - 120 mm)
+  totalWheelOffsetMm: number;      // dishMm + hubOffsetMm (axial distance from base QR to grip plane)
+  wheelbaseTailRelEyeMm: number;   // Exact horizontal distance from eye to wheelbase rear-top tail (mm)
   adapterHeightMm: number;         // Tilt adapter vertical rise from flat crossbeam top to wheelbase baseplate
 
   // Pedal uprights / 4x L-plates & tilted pedal "口"-box / premade plate (mm)
@@ -478,6 +933,8 @@ export interface SolvedRigGeometry {
   pedalRearPostAutoShiftedMm: number; // > 0 when rear pedal supports shifted forward to clear top-mounted wheel uprights
   pedalDeckYMm: number;            // Pedal heel deck center Y above floor
   pedalBoxDepthMm: number;         // Front-to-back depth of pedal "口" frame / plate (320 mm)
+  pedalFaceAngleDeg: number;       // Effective pedal face angle relative to baseplate within pedal's own range
+  pedalFaceAngleRangeDeg: [number, number]; // Mechanical adjustment range [min, max] of selected pedal model
   pedalTiltDeg: number;
   pedalTiltRad: number;
   pedalFaceCenterYMm: number;

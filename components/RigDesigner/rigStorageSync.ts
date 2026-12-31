@@ -1,7 +1,9 @@
 import {
   DEFAULT_WHEELBASE_ID,
+  SteeringWheelConfig,
   WHEELBASE_SPECS,
   WheelbaseId,
+  sanitizeSteeringWheelConfig,
 } from '../Fov3D/wheelbases';
 import type { RigExportState } from './blueprintCodec';
 import { estimateArmLengthCm, estimateLegLengthCm } from './solver';
@@ -19,6 +21,7 @@ import {
 
 export const RIG_DESIGNER_STORAGE_KEY = 'rigDesigner_state_v1';
 export const FOV3D_USE_CUSTOM_RIG_KEY = 'fov3d_useCustomRig';
+export const FOV3D_WHEEL_CONFIG_KEY = 'fov3d_wheelConfig';
 
 const DEFAULT_HEIGHT_CM = 175;
 const DEFAULT_BELLY_CM = 4;
@@ -147,6 +150,7 @@ export function loadSavedRigFromStorage(): RigExportState | null {
           ...DEFAULT_RIG_STRUCTURE_CONFIG.pedal,
           ...(parsed.structure?.pedal ?? {}),
         },
+        wheel: sanitizeSteeringWheelConfig(parsed.structure?.wheel),
       },
       overrides: {
         ...EMPTY_PART_OVERRIDES,
@@ -195,8 +199,12 @@ export function saveRigStateAndSyncFov(
     );
     window.localStorage.setItem('applyMonitorTilt', JSON.stringify(state.monitor.applyTilt));
 
-    // Sync wheelbase & matching cockpit car type to FOV Calculator 3D Room
+    // Sync wheelbase, steering wheel config & matching cockpit car type to FOV Calculator 3D Room
     window.localStorage.setItem('fov3d_wheelbaseId', JSON.stringify(state.wheelbaseId));
+    window.localStorage.setItem(
+      FOV3D_WHEEL_CONFIG_KEY,
+      JSON.stringify(sanitizeSteeringWheelConfig(state.structure.wheel)),
+    );
     const carType = state.driver.posture === 'rally' ? 'street' : state.driver.posture;
     window.localStorage.setItem('fov3d_carType', JSON.stringify(carType));
 
@@ -238,6 +246,24 @@ export function syncFovWheelbaseToSavedRig(wheelbaseId: WheelbaseId): void {
     const updated: RigExportState = {
       ...existing,
       wheelbaseId,
+    };
+    window.localStorage.setItem(RIG_DESIGNER_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function syncFovWheelConfigToSavedRig(wheel: SteeringWheelConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = loadSavedRigFromStorage();
+    if (!existing) return;
+    const updated: RigExportState = {
+      ...existing,
+      structure: {
+        ...existing.structure,
+        wheel: sanitizeSteeringWheelConfig(wheel),
+      },
     };
     window.localStorage.setItem(RIG_DESIGNER_STORAGE_KEY, JSON.stringify(updated));
   } catch {

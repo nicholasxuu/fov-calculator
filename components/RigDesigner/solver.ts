@@ -1,7 +1,7 @@
 import {
-  WHEEL_DISH_M,
   WheelbaseId,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from '../Fov3D/wheelbases';
 import {
   BomModuleId,
@@ -540,12 +540,21 @@ export function solveRigDesign(
   // Supports negative tilt (-35°..+35°): negative tilts front downward so vertical pedals can stay 90° to the shin!
   const pedalTiltBounds: [number, number] = [-35, 35];
 
+  const pedalFaceAngleRangeDeg: [number, number] = pedalSpec.faceAngleRangeDeg;
+  const pedalFaceAngleDeg = Math.round(
+    clamp(
+      structure.pedal.faceAngleDeg ?? pedalSpec.faceAngleFromDeckDeg,
+      pedalFaceAngleRangeDeg[0],
+      pedalFaceAngleRangeDeg[1],
+    ),
+  );
+
   // Pedal deck center Y sits on top of main rail + pedal upright height + sub-profile thickness
   const pedalDeckYMm = railTopYMm + pedalUprightHeightMm + (pedalUprightHeightMm > 0 ? subH * 0.5 : 18);
 
   const evalRestGeometry = (tiltDegCandidate: number) => {
     const tRad = tiltDegCandidate * DEG2RAD;
-    const restLean = (90 - pedalSpec.faceAngleFromDeckDeg) * DEG2RAD;
+    const restLean = (90 - pedalFaceAngleDeg) * DEG2RAD;
     const padLZ = pedalSpec.pivotZOffsetMm + pedalSpec.padCenterHeightMm * Math.sin(restLean);
     const padLY = 14 + pedalSpec.padCenterHeightMm * Math.cos(restLean);
     const padWorldY = pedalDeckYMm + padLY * Math.cos(tRad) + padLZ * Math.sin(tRad);
@@ -579,7 +588,7 @@ export function solveRigDesign(
     const estIK = solveTwoBoneIKYZ(hip, estAnkle, thighLen, shinLen, 1);
     const shinAngleDeg = Math.atan2(estIK.mid.y - estAnkle.y, estAnkle.z - estIK.mid.z) * RAD2DEG;
     tiltIter = clamp(
-      90 - pedalSpec.faceAngleFromDeckDeg - shinAngleDeg,
+      90 - pedalFaceAngleDeg - shinAngleDeg,
       pedalTiltBounds[0],
       pedalTiltBounds[1],
     );
@@ -658,10 +667,15 @@ export function solveRigDesign(
     shoulder.z +
     Math.sqrt(Math.max(idealShoulderToGrip * idealShoulderToGrip - dyArm * dyArm, 280 * 280));
 
-  // Given desired rim position & selected wheelbase geometry, compute where the
-  // flat horizontal wheel crossbeam & uprights naturally belong!
-  const dishMm = WHEEL_DISH_M * 1000; // 30 mm
-  const bodyCenterDistFromRimMm = dishMm + wbSpec.shaftLengthMm + wbSpec.bodyLengthMm * 0.5;
+  // Given desired rim position, steering wheel diameter/dish/hub offset, & selected wheelbase geometry,
+  // compute where the flat horizontal wheel crossbeam & uprights naturally belong!
+  const wheelConfig = sanitizeSteeringWheelConfig(structure.wheel);
+  const wheelDiameterMm = wheelConfig.diameterMm;
+  const wheelDishMm = wheelConfig.dishMm;
+  const wheelHubOffsetMm = wheelConfig.hubOffsetMm;
+  const totalWheelOffsetMm = wheelDishMm + wheelHubOffsetMm;
+  const bodyCenterDistFromRimMm =
+    totalWheelOffsetMm + wbSpec.shaftLengthMm + wbSpec.bodyLengthMm * 0.5;
   const wbBottomRelShaftMm = (wbSpec.bodyCenterOffsetYMm ?? 0) - wbSpec.heightMm * 0.5;
   // Steel tilt-adjustable adapter bracket adds compact vertical clearance between flat bar top & wheelbase bottom
   const adapterHeightMm = 26;
@@ -783,6 +797,12 @@ export function solveRigDesign(
   const wheelRimCenterYMm =
     wbBottomCenterY + bodyCenterDistFromRimMm * sinT - wbBottomRelShaftMm * cosT;
 
+  const wbTopRelShaftMm = (wbSpec.bodyCenterOffsetYMm ?? 0) + wbSpec.heightMm * 0.5;
+  const wbRearDistMm = totalWheelOffsetMm + wbSpec.totalLengthMm + 3;
+  const wheelbaseTailZMm =
+    wheelRimCenterZMm + wbRearDistMm * cosT + wbTopRelShaftMm * sinT;
+  const wheelbaseTailRelEyeMm = Math.round(wheelbaseTailZMm - eye.z);
+
   // === 7. Solve Exact Multi-Pedal Contact (方案 A: Heel-Pivot vs Leg-Push) & True 3D 2-Bone IK ===
   const computeRawPedalSurface = (
     xMm: number,
@@ -791,7 +811,7 @@ export function solveRigDesign(
   ) => {
     const maxDeg = role === 'brake' ? pedalSpec.brakeMaxSwingDeg : pedalSpec.maxSwingDeg;
     const swingRad = (clamp(pressPct, 0, 100) / 100) * maxDeg * DEG2RAD;
-    const leanFromNormalRad = (90 - pedalSpec.faceAngleFromDeckDeg) * DEG2RAD + swingRad;
+    const leanFromNormalRad = (90 - pedalFaceAngleDeg) * DEG2RAD + swingRad;
     const padLocalZ =
       pedalSpec.pivotZOffsetMm + pedalSpec.padCenterHeightMm * Math.sin(leanFromNormalRad);
     const padLocalY = 14 + pedalSpec.padCenterHeightMm * Math.cos(leanFromNormalRad);
@@ -926,11 +946,8 @@ export function solveRigDesign(
     };
   };
 
-  // Exact lateral X positions of pedals matching rigBuilder.ts (in mm: -X = left, +X = right)
-  const pedalX =
-    posture === 'formula'
-      ? { clutch: -82, brake: -82, throttle: 82, leftRest: -145, rightRest: 145 }
-      : { clutch: -112, brake: 0, throttle: 112, leftRest: -175, rightRest: 155 };
+  // Standard 3-pedal lateral X positions matching rigBuilder.ts (in mm: -X = left, +X = right)
+  const pedalX = { clutch: -112, brake: 0, throttle: 112, leftRest: -175, rightRest: 155 };
 
   // Per-pedal press depth (0..100%) driven by whichever foot is currently on that pedal
   const clutchPressPct = leftFootTarget === 'clutch' ? leftPedalPressPct : 0;
@@ -1145,7 +1162,9 @@ export function solveRigDesign(
   };
 
   // === Full 3D Dual-Arm IK for Steering Rotation (-360° .. +360° with realistic hand-over-hand!) ===
-  const rimGripRadiusMm = 144;
+  // Grip centerline radius adapts dynamically to the selected wheel outer diameter (260 - 360 mm)
+  const rimTubeRadiusMm = wheelDiameterMm <= 290 ? 14.5 : 16;
+  const rimGripRadiusMm = Math.max(wheelDiameterMm * 0.5 - rimTubeRadiusMm, 105);
   const smooth01 = (a: number, b: number, x: number) => {
     const t = clamp((x - a) / Math.max(b - a, 1e-4), 0, 1);
     return t * t * (3 - 2 * t);
@@ -1774,6 +1793,11 @@ export function solveRigDesign(
     wheelbaseTiltRad,
     wheelRimCenterYMm,
     wheelRimCenterZMm,
+    wheelDiameterMm,
+    wheelDishMm,
+    wheelHubOffsetMm,
+    totalWheelOffsetMm,
+    wheelbaseTailRelEyeMm,
     adapterHeightMm,
 
     pedalUprightHeightMm,
@@ -1782,6 +1806,8 @@ export function solveRigDesign(
     pedalRearPostAutoShiftedMm,
     pedalDeckYMm,
     pedalBoxDepthMm,
+    pedalFaceAngleDeg,
+    pedalFaceAngleRangeDeg,
     pedalTiltDeg,
     pedalTiltRad,
     pedalFaceCenterYMm: Math.round(rightFootPose.padWorldY),

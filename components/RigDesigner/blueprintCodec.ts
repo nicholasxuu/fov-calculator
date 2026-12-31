@@ -1,10 +1,12 @@
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
   WHEELBASE_SPECS,
   WheelbaseId,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from '../Fov3D/wheelbases';
 import { estimateArmLengthCm, estimateLegLengthCm } from './solver';
 import {
@@ -236,6 +238,7 @@ interface CompactPayloadV1 {
   pf: ProfileFinish;
   d: [number, number, number, number, string, 0 | 1, 0 | 1];
   wb: string;
+  wh?: [number, number, number];
   pm: string;
   st: (string | number | null)[];
   ov?: Record<string, number>;
@@ -251,6 +254,12 @@ function packCompactJson(state: RigExportState): string {
     }
   }
 
+  const wheel = sanitizeSteeringWheelConfig(state.structure.wheel);
+  const isCustomWheel =
+    wheel.diameterMm !== DEFAULT_STEERING_WHEEL_CONFIG.diameterMm ||
+    wheel.dishMm !== DEFAULT_STEERING_WHEEL_CONFIG.dishMm ||
+    wheel.hubOffsetMm !== DEFAULT_STEERING_WHEEL_CONFIG.hubOffsetMm;
+
   const payload: CompactPayloadV1 = {
     v: 1,
     ps: state.profileSeries,
@@ -265,6 +274,9 @@ function packCompactJson(state: RigExportState): string {
       state.armManual ? 1 : 0,
     ],
     wb: state.wheelbaseId,
+    ...(isCustomWheel
+      ? { wh: [wheel.diameterMm, wheel.dishMm, wheel.hubOffsetMm] as [number, number, number] }
+      : {}),
     pm: state.pedalModelId,
     st: [
       SEAT_MOUNT_ENCODE[state.structure.seat.mountType] ?? 'd',
@@ -277,10 +289,16 @@ function packCompactJson(state: RigExportState): string {
       state.structure.pedal.supportType === 'l-brackets' ? 'l' : '4',
       state.structure.pedal.deckType === 'premade-plate' ? 'p' : 'b',
       ...(state.structure.seat.seatBackReclineDeg !== null ||
-      state.structure.seat.seatPanTiltDeg !== null
+      state.structure.seat.seatPanTiltDeg !== null ||
+      (state.structure.pedal.faceAngleDeg !== null &&
+        state.structure.pedal.faceAngleDeg !== undefined)
         ? [
             state.structure.seat.seatBackReclineDeg,
             state.structure.seat.seatPanTiltDeg,
+            ...(state.structure.pedal.faceAngleDeg !== null &&
+            state.structure.pedal.faceAngleDeg !== undefined
+              ? [state.structure.pedal.faceAngleDeg]
+              : []),
           ]
         : []),
     ],
@@ -336,6 +354,12 @@ function unpackCompactJson(jsonText: string): RigExportState {
   const wheelbaseId: WheelbaseId = WHEELBASE_SPECS.some((w) => w.id === raw.wb)
     ? (raw.wb as WheelbaseId)
     : DEFAULT_WHEELBASE_ID;
+  const wh = Array.isArray(raw.wh) ? raw.wh : [];
+  const wheel = sanitizeSteeringWheelConfig(
+    wh.length > 0
+      ? { diameterMm: wh[0], dishMm: wh[1], hubOffsetMm: wh[2] }
+      : undefined,
+  );
   const pedalModelId: PedalModelId =
     typeof raw.pm === 'string' && raw.pm in PEDAL_MODEL_SPECS
       ? (raw.pm as PedalModelId)
@@ -375,6 +399,10 @@ function unpackCompactJson(jsonText: string): RigExportState {
     st[10] === null || st[10] === undefined
       ? null
       : Math.round(clampNum(st[10], -6, 18, 0));
+  const pedalFaceAngleDeg =
+    st[11] === null || st[11] === undefined
+      ? null
+      : Math.round(clampNum(st[11], 55, 100, PEDAL_MODEL_SPECS[pedalModelId].faceAngleFromDeckDeg));
 
   const overrides: RigPartOverrides = { ...EMPTY_PART_OVERRIDES };
   if (raw.ov && typeof raw.ov === 'object') {
@@ -437,7 +465,8 @@ function unpackCompactJson(jsonText: string): RigExportState {
         sideFastener,
         sidePlateThicknessMm,
       },
-      pedal: { supportType, deckType },
+      pedal: { supportType, deckType, faceAngleDeg: pedalFaceAngleDeg },
+      wheel,
     },
     overrides,
     monitor,
@@ -688,10 +717,13 @@ export async function renderBlueprintCardJpg(params: {
       rows: [
         ['型材规格', `${design.profile.label} (${state.profileFinish === 'black' ? '黑' : '银'})`],
         ['直驱基座', wbSpec.name],
-        ['踏板型号', pedalSpec.shortName],
+        [
+          '方向盘 / 偏置',
+          `Ø${design.wheelDiameterMm}mm · 凹 ${design.wheelDishMm} + Hub ${design.wheelHubOffsetMm}mm`,
+        ],
+        ['踏板型号', `${pedalSpec.shortName} (当前 ${design.pedalFaceAngleDeg}°)`],
         ['座椅模块', seatSummary],
-        ['方向盘立柱', uprightSummary],
-        ['踏板模块', pedalSupportSummary],
+        ['立柱 / 踏板架', `${uprightSummary} · ${pedalSupportSummary}`],
       ],
     },
     {
