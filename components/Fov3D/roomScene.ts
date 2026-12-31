@@ -13,6 +13,14 @@ import {
   disposeDimensionGroup,
 } from './dimensions';
 import {
+  FloorFootprintState,
+  FootprintHullData,
+  buildSingleFloorFootprintOverlay,
+  computeFloorFootprintHull,
+  disposeFloorFootprintGroup,
+  evaluateFootprintAtAngle,
+} from './footprint';
+import {
   DEFAULT_RIG_POSTURE,
   RigPosture,
   buildDriverMannequin,
@@ -20,11 +28,21 @@ import {
   getRigPostureSpec,
 } from './rigs';
 import {
+  DEFAULT_STEERING_WHEEL_CONFIG,
   DEFAULT_WHEELBASE_ID,
+  SteeringWheelConfig,
   WheelbaseId,
   buildWheelbaseAndDeckGroup,
   getWheelbaseSpec,
+  sanitizeSteeringWheelConfig,
 } from './wheelbases';
+import type { RigExportState } from '../RigDesigner/blueprintCodec';
+import {
+  buildParametricRigSceneParts,
+  disposeThreeGroup,
+} from '../RigDesigner/rigBuilder';
+import { solveRigDesign } from '../RigDesigner/solver';
+import { DEFAULT_RIG_MOTION_SIM, SolvedRigGeometry } from '../RigDesigner/types';
 
 export type DimensionViewMode = 'none' | 'top' | 'side';
 
@@ -32,8 +50,11 @@ export interface RoomSceneController {
   scene: THREE.Scene;
   headGroup: THREE.Group;
   fovLinesGroup: THREE.Group;
+  footprintGroup: THREE.Group;
   screenMaterial: THREE.ShaderMaterial;
   getEyeHeight: () => number;
+  getFootprintState: () => FloorFootprintState | null;
+  setFootprintAngle: (angleDeg: number) => FloorFootprintState | null;
   isWheelbaseColliding: () => boolean;
   setDimensionMode: (mode: DimensionViewMode) => void;
   updateMonitors: (params: Fov3DParams) => {
@@ -42,10 +63,20 @@ export interface RoomSceneController {
     wheelbaseColliding: boolean;
   };
   updateWheelbase: (wheelbaseId: WheelbaseId) => boolean;
+  updateWheelConfig: (wheelConfig: SteeringWheelConfig) => {
+    wheelbaseColliding: boolean;
+    design: SolvedRigGeometry | null;
+  };
   updateRigPosture: (posture: RigPosture) => {
     boundingCenter: THREE.Vector3;
     boundingRadius: number;
     wheelbaseColliding: boolean;
+  } | null;
+  setCustomRig: (rigState: RigExportState | null) => {
+    boundingCenter: THREE.Vector3;
+    boundingRadius: number;
+    wheelbaseColliding: boolean;
+    design: SolvedRigGeometry | null;
   } | null;
   dispose: () => void;
 }
@@ -221,12 +252,22 @@ export function createRoomScene(
 
   let currentRigPosture: RigPosture = DEFAULT_RIG_POSTURE;
   let currentWheelbaseId: WheelbaseId = DEFAULT_WHEELBASE_ID;
+  let currentWheelConfig: SteeringWheelConfig = { ...DEFAULT_STEERING_WHEEL_CONFIG };
+  let activeCustomRig: RigExportState | null = null;
+  let activeCustomDesign: SolvedRigGeometry | null = null;
   let currentMonitorParams: Fov3DParams | null = null;
   let currentDimensionMode: DimensionViewMode = 'none';
   let wheelbaseColliding = false;
   let activeMonitorPanels: { group: THREE.Group; dims: MonitorDimensionsMeters }[] = [];
+  let currentFootprintHull: FootprintHullData | null = null;
+  let currentFootprintAngleDeg = 0;
+  let currentFootprintState: FloorFootprintState | null = null;
 
-  const getEyeHeight = () => getRigPostureSpec(currentRigPosture).eyeHeight;
+  const getEyeHeight = () =>
+    activeCustomDesign
+      ? activeCustomDesign.joints.eye.y * 0.001
+      : getRigPostureSpec(currentRigPosture).eyeHeight;
+  const getFootprintState = () => currentFootprintState;
   const isWheelbaseColliding = () => wheelbaseColliding;
 
   // Crisp bright studio lighting for the white room
@@ -236,7 +277,7 @@ export function createRoomScene(
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
   keyLight.position.set(2.6, 4.8, 2.8);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1024, 1024);
   keyLight.shadow.camera.near = 0.5;
   keyLight.shadow.camera.far = 14;
   keyLight.shadow.camera.left = -4.5;
@@ -279,6 +320,9 @@ export function createRoomScene(
   const sideDimensionsGroup = new THREE.Group();
   sideDimensionsGroup.visible = false;
   scene.add(sideDimensionsGroup);
+
+  const footprintGroup = new THREE.Group();
+  scene.add(footprintGroup);
 
   // Shared materials
   const screenMaterial = createMonitorScreenMaterial(
@@ -331,7 +375,9 @@ export function createRoomScene(
       const localMats = new Set<THREE.Material>();
       child.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
-          obj.geometry.dispose();
+          if (!obj.geometry.userData?.sharedAsset) {
+            obj.geometry.dispose();
+          }
           const candidates: THREE.Material[] = [];
           const list = Array.isArray(obj.material) ? obj.material : [obj.material];
           candidates.push(...list);
@@ -342,7 +388,9 @@ export function createRoomScene(
             candidates.push(...orig);
           }
           candidates.forEach((m) => {
-            if (m && (!keepMaterials || !keepMaterials.has(m))) localMats.add(m);
+            if (m && !m.userData?.sharedAsset && (!keepMaterials || !keepMaterials.has(m))) {
+              localMats.add(m);
+            }
           });
         }
       });
@@ -356,13 +404,14 @@ export function createRoomScene(
    * altering the monitor. When overlapping, turns the wheelbase red & translucent.
    */
   const checkAndApplyWheelbaseCollision = (): boolean => {
-    const wbBody = wheelbaseGroup.getObjectByName('wheelbaseBody');
+    const wbHost = activeCustomRig ? rigGroup : wheelbaseGroup;
+    const wbBody = wbHost.getObjectByName('wheelbaseBody');
     if (!wbBody || activeMonitorPanels.length === 0) {
       wheelbaseColliding = false;
       return false;
     }
 
-    wheelbaseGroup.updateMatrixWorld(true);
+    wbHost.updateMatrixWorld(true);
     monitorGroup.updateMatrixWorld(true);
 
     const sampleLocal = new THREE.Vector3();
@@ -433,6 +482,9 @@ export function createRoomScene(
     // Apply red translucent warning material to wheelbase body only (leave monitor untouched)
     wbBody.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
+        if (!obj.userData?.origMaterial && obj.material !== wbCollisionMat) {
+          obj.userData.origMaterial = obj.material;
+        }
         if (colliding) {
           obj.material = wbCollisionMat;
           obj.renderOrder = 2;
@@ -447,15 +499,82 @@ export function createRoomScene(
   };
 
   const rebuildRigAndDriver = () => {
-    disposeGroupFully(rigGroup);
-    disposeGroupFully(headGroup);
-    rigGroup.add(buildSeatAndRig(currentRigPosture));
-    headGroup.add(buildDriverMannequin(currentRigPosture));
+    disposeGroupFully(rigGroup, sharedWbMaterials);
+    disposeGroupFully(headGroup, sharedWbMaterials);
+
+    if (activeCustomRig) {
+      activeCustomDesign = solveRigDesign(
+        activeCustomRig.profileSeries,
+        activeCustomRig.driver,
+        currentWheelbaseId,
+        activeCustomRig.overrides,
+        activeCustomRig.pedalModelId,
+        DEFAULT_RIG_MOTION_SIM,
+        {
+          ...activeCustomRig.structure,
+          wheel: currentWheelConfig,
+        },
+      );
+      const built = buildParametricRigSceneParts(
+        activeCustomDesign,
+        activeCustomRig.profileFinish,
+        null,
+      );
+      // Align the parametric rig's solved driver eye exactly onto room origin (0, eyeH, 0)!
+      const eyeZM =
+        (activeCustomDesign.frameLengthMm * 0.5 - activeCustomDesign.joints.eye.z) * 0.001;
+      built.rigGroup.position.z = -eyeZM;
+      built.driverGroup.position.z = -eyeZM;
+      rigGroup.add(built.rigGroup);
+      headGroup.add(built.driverGroup);
+      // Dispose unused blueprint groups from RigDesigner builder
+      disposeThreeGroup(built.sideDimGroup);
+      disposeThreeGroup(built.topDimGroup);
+      // Clear preset wheelbaseGroup since parametric rig already mounts the real wheelbase
+      disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
+    } else {
+      activeCustomDesign = null;
+      rigGroup.add(buildSeatAndRig(currentRigPosture));
+      headGroup.add(buildDriverMannequin(currentRigPosture));
+    }
+
     screenMaterial.uniforms.uEyePos.value.set(0, getEyeHeight(), 0);
+  };
+
+  const renderFootprintAtCurrentAngle = (): FloorFootprintState | null => {
+    disposeFloorFootprintGroup(footprintGroup);
+    if (!currentFootprintHull) {
+      currentFootprintState = null;
+      return null;
+    }
+    const state = evaluateFootprintAtAngle(currentFootprintHull, currentFootprintAngleDeg);
+    currentFootprintState = state;
+    footprintGroup.add(buildSingleFloorFootprintOverlay(state));
+    return state;
+  };
+
+  const rebuildFootprint = () => {
+    currentFootprintHull = computeFloorFootprintHull([
+      rigGroup,
+      wheelbaseGroup,
+      monitorGroup,
+      standGroup,
+    ]);
+    renderFootprintAtCurrentAngle();
+  };
+
+  const setFootprintAngle = (angleDeg: number): FloorFootprintState | null => {
+    currentFootprintAngleDeg = Math.round(Math.min(90, Math.max(0, angleDeg)));
+    return renderFootprintAtCurrentAngle();
   };
 
   const updateWheelbase = (wheelbaseId: WheelbaseId): boolean => {
     currentWheelbaseId = wheelbaseId;
+    if (activeCustomRig) {
+      rebuildRigAndDriver();
+      rebuildFootprint();
+      return checkAndApplyWheelbaseCollision();
+    }
     disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
 
     const spec = getWheelbaseSpec(wheelbaseId);
@@ -471,9 +590,22 @@ export function createRoomScene(
       },
       rigSpec.wheelOffsetY,
       rigSpec.wheelTiltRad,
+      true,
+      0,
+      currentWheelConfig,
     );
     wheelbaseGroup.add(built);
+    rebuildFootprint();
     return checkAndApplyWheelbaseCollision();
+  };
+
+  const updateWheelConfig = (wheelConfig: SteeringWheelConfig) => {
+    currentWheelConfig = sanitizeSteeringWheelConfig(wheelConfig);
+    const colliding = updateWheelbase(currentWheelbaseId);
+    return {
+      wheelbaseColliding: colliding,
+      design: activeCustomDesign,
+    };
   };
 
   // Build initial default rig posture (GT3) & wheelbase (Simagic Alpha)
@@ -563,6 +695,7 @@ export function createRoomScene(
     clearGroupGeometries(fovLinesGroup);
     disposeDimensionGroup(topDimensionsGroup);
     disposeDimensionGroup(sideDimensionsGroup);
+    disposeFloorFootprintGroup(footprintGroup);
     activeMonitorPanels = [];
 
     const eyeH = getEyeHeight();
@@ -807,6 +940,9 @@ export function createRoomScene(
     // Check wheelbase-to-monitor 3D interference and update warning material
     const isColliding = checkAndApplyWheelbaseCollision();
 
+    // Recompute floor footprint rectangles (straight 0° vs minimum-area diagonal)
+    rebuildFootprint();
+
     // Compute approximate scene bounding sphere for smooth camera framing
     const centerZ = -dims.distance * 0.45;
     const spanX = Math.max(Math.abs(outerLeft.x), Math.abs(outerRight.x), 0.6);
@@ -822,6 +958,9 @@ export function createRoomScene(
 
   const updateRigPosture = (posture: RigPosture) => {
     currentRigPosture = posture;
+    if (activeCustomRig) {
+      return null;
+    }
     rebuildRigAndDriver();
     updateWheelbase(currentWheelbaseId);
     if (currentMonitorParams) {
@@ -830,21 +969,43 @@ export function createRoomScene(
     return null;
   };
 
+  const setCustomRig = (rigState: RigExportState | null) => {
+    activeCustomRig = rigState;
+    if (rigState) {
+      currentWheelbaseId = rigState.wheelbaseId;
+      currentWheelConfig = sanitizeSteeringWheelConfig(rigState.structure?.wheel);
+    }
+    rebuildRigAndDriver();
+    if (!rigState) {
+      updateWheelbase(currentWheelbaseId);
+    }
+    if (currentMonitorParams) {
+      const b = updateMonitors(currentMonitorParams);
+      return { ...b, design: activeCustomDesign };
+    }
+    return null;
+  };
+
   const dispose = () => {
-    disposeGroupFully(rigGroup);
-    disposeGroupFully(headGroup);
+    disposeGroupFully(rigGroup, sharedWbMaterials);
+    disposeGroupFully(headGroup, sharedWbMaterials);
     disposeGroupFully(wheelbaseGroup, sharedWbMaterials);
     clearGroupGeometries(monitorGroup);
     clearGroupGeometries(standGroup);
     clearGroupGeometries(fovLinesGroup);
     disposeDimensionGroup(topDimensionsGroup);
     disposeDimensionGroup(sideDimensionsGroup);
+    disposeFloorFootprintGroup(footprintGroup);
     scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
-        obj.geometry.dispose();
+        if (!obj.geometry.userData?.sharedAsset) {
+          obj.geometry.dispose();
+        }
         if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
+          obj.material.forEach((m) => {
+            if (m && !m.userData?.sharedAsset) m.dispose();
+          });
+        } else if (obj.material && !obj.material.userData?.sharedAsset) {
           obj.material.dispose();
         }
       }
@@ -871,13 +1032,18 @@ export function createRoomScene(
     scene,
     headGroup,
     fovLinesGroup,
+    footprintGroup,
     screenMaterial,
     getEyeHeight,
+    getFootprintState,
+    setFootprintAngle,
     isWheelbaseColliding,
     setDimensionMode,
     updateMonitors,
     updateWheelbase,
+    updateWheelConfig,
     updateRigPosture,
+    setCustomRig,
     dispose,
   };
 }

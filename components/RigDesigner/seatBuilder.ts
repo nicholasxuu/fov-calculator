@@ -351,23 +351,73 @@ function createPillowedHeadrestGeometry(w = 0.23, h = 0.17, d = 0.085): THREE.Bu
   return geo;
 }
 
+let sharedCarbonTex: THREE.CanvasTexture | null = null;
+let sharedAlcantaraTex: THREE.CanvasTexture | null = null;
+const cachedSeatTemplates = new Map<string, THREE.Group>();
+
+function getCarbonShellTexture(): THREE.CanvasTexture {
+  if (!sharedCarbonTex) {
+    sharedCarbonTex = createCarbonShellTexture();
+    sharedCarbonTex.userData = { sharedAsset: true };
+  }
+  return sharedCarbonTex;
+}
+
+function getAlcantaraTexture(): THREE.CanvasTexture {
+  if (!sharedAlcantaraTex) {
+    sharedAlcantaraTex = createAlcantaraTexture();
+    sharedAlcantaraTex.userData = { sharedAsset: true };
+  }
+  return sharedAlcantaraTex;
+}
+
 /**
- * Builds a high-poly, smooth, automotive-grade racing seat tailored to the
- * selected seating posture (`gt3`, `formula`, or `rally`) and exact backrest recline angle.
- *
- * Local origin `(0, 0, 0)` sits at the bottom center of the seat pan/shell,
- * facing `-Z` (toward steering wheel/pedals), `+Y` up.
+ * Builds (or returns a cached clone of) a smooth, automotive-grade racing seat tailored to
+ * the selected seating posture (`gt3`, `formula`, or `rally`):
+ * - `rally`: backrest recline (`backReclineRad`) and seat pan tilt (`panTiltRad`) adjust independently!
+ * - `gt3` & `formula`: rigid one-piece racing bucket tilts as ONE solid unit around its hip mounting pivot
+ *   by `backReclineRad - defaultReclineRad` (zero vertex rebuild while dragging tilt!).
  */
 export function buildSculptedRacingSeat(
   posture: RigPostureStyle,
   backReclineRad: number,
+  panTiltRad = 0,
+  defaultReclineRad = backReclineRad,
 ): THREE.Group {
+  const isRigidBucket = posture === 'gt3' || posture === 'formula';
+  const buildReclineRad = isRigidBucket ? defaultReclineRad : backReclineRad;
+  const cacheKey = isRigidBucket
+    ? `${posture}:canonical:${Math.round(defaultReclineRad * 1000)}`
+    : `rally:${Math.round(backReclineRad * 200)}:${Math.round(panTiltRad * 200)}`;
+
+  const wrapRigidBucket = (shell: THREE.Group): THREE.Group => {
+    const deltaRad = backReclineRad - defaultReclineRad;
+    if (!isRigidBucket || Math.abs(deltaRad) < 1e-4) {
+      return shell;
+    }
+    const outer = new THREE.Group();
+    const pivot = new THREE.Group();
+    const pivotY = 0.045;
+    const pivotZ = 0.05;
+    pivot.position.set(0, pivotY, pivotZ);
+    pivot.rotation.x = deltaRad;
+    shell.position.set(0, -pivotY, -pivotZ);
+    pivot.add(shell);
+    outer.add(pivot);
+    return outer;
+  };
+
+  const cached = cachedSeatTemplates.get(cacheKey);
+  if (cached) {
+    return wrapRigidBucket(cached.clone(true));
+  }
+
   const seatGroup = new THREE.Group();
 
-  const carbonTex = createCarbonShellTexture();
-  const alcantaraTex = createAlcantaraTexture();
+  const carbonTex = getCarbonShellTexture();
+  const alcantaraTex = getAlcantaraTexture();
 
-  // Clearcoat gloss carbon-fiber shell for GT3 & Formula; matte molded back for Rally
+  // Gloss carbon-fiber shell (MeshStandardMaterial avoids heavy multi-pass clearcoat shader overhead)
   const shellMat =
     posture === 'rally'
       ? new THREE.MeshStandardMaterial({
@@ -375,13 +425,11 @@ export function buildSculptedRacingSeat(
           roughness: 0.62,
           metalness: 0.08,
         })
-      : new THREE.MeshPhysicalMaterial({
+      : new THREE.MeshStandardMaterial({
           map: carbonTex,
           color: 0xffffff,
           roughness: 0.24,
-          metalness: 0.18,
-          clearcoat: 0.85,
-          clearcoatRoughness: 0.16,
+          metalness: 0.28,
         });
 
   const alcantaraMat = new THREE.MeshStandardMaterial({
@@ -416,8 +464,8 @@ export function buildSculptedRacingSeat(
     metalness: 0.9,
   });
 
-  const sinR = Math.sin(backReclineRad);
-  const cosR = Math.cos(backReclineRad);
+  const sinR = Math.sin(buildReclineRad);
+  const cosR = Math.cos(buildReclineRad);
 
   // Build smooth spine CatmullRomCurve3 in YZ plane (front thigh -> hip bowl -> lumbar -> shoulders -> headrest)
   let spineCtrl: THREE.Vector3[];
@@ -434,10 +482,24 @@ export function buildSculptedRacingSeat(
       new THREE.Vector3(0, 0.068 + 0.62 * cosR + 0.24, 0.12 + 0.62 * sinR + 0.04),
     ];
   } else if (posture === 'rally') {
+    // Independent seat pan tilt around hip hinge (0, 0.036, 0.065); backrest uses buildReclineRad independently
+    const hingeY = 0.036;
+    const hingeZ = 0.065;
+    const cosP = Math.cos(panTiltRad);
+    const sinP = Math.sin(panTiltRad);
+    const tiltPanPt = (y: number, z: number) => {
+      const dy = y - hingeY;
+      const dz = z - hingeZ;
+      return new THREE.Vector3(
+        0,
+        hingeY + dy * cosP - dz * sinP,
+        hingeZ + dy * sinP + dz * cosP,
+      );
+    };
     spineCtrl = [
-      new THREE.Vector3(0, 0.058, -0.26), // Soft rolled front thigh lip
-      new THREE.Vector3(0, 0.048, -0.10),
-      new THREE.Vector3(0, 0.036, 0.065), // Hip pan
+      tiltPanPt(0.058, -0.26), // Soft rolled front thigh lip (independently tilted!)
+      tiltPanPt(0.048, -0.10),
+      new THREE.Vector3(0, hingeY, hingeZ), // Hip hinge pan
       new THREE.Vector3(0, 0.092, 0.155), // Lumbar curve
       new THREE.Vector3(0, 0.092 + 0.21 * cosR, 0.155 + 0.21 * sinR),
       new THREE.Vector3(0, 0.092 + 0.42 * cosR, 0.155 + 0.42 * sinR),
@@ -529,10 +591,10 @@ export function buildSculptedRacingSeat(
   }
 
   // 1. Continuous Lofted Seat Shell (Alcantara inner surface + glossy carbon outer shell)
-  const { innerGeo, outerGeo, leftRimCurve, rightRimCurve } = buildLoftedBucketShell(stations, 44);
+  const { innerGeo, outerGeo, leftRimCurve, rightRimCurve } = buildLoftedBucketShell(stations, 26);
 
   const innerMesh = new THREE.Mesh(innerGeo, alcantaraMat);
-  innerMesh.castShadow = true;
+  innerMesh.castShadow = false;
   innerMesh.receiveShadow = true;
   seatGroup.add(innerMesh);
 
@@ -586,7 +648,7 @@ export function buildSculptedRacingSeat(
       ...[...rightRimCurve].reverse(),
     ];
     const rimCurve = new THREE.CatmullRomCurve3(continuousRimPts, false, 'centripetal', 0.5);
-    const pipeGeo = new THREE.TubeGeometry(rimCurve, 96, 0.004, 8, false);
+    const pipeGeo = new THREE.TubeGeometry(rimCurve, 64, 0.004, 6, false);
     const pipeMesh = new THREE.Mesh(pipeGeo, pipingMat);
     seatGroup.add(pipeMesh);
   }
@@ -663,5 +725,24 @@ export function buildSculptedRacingSeat(
     }
   }
 
-  return seatGroup;
+  // Mark all cached geometries & materials as shared so scene disposal never destroys cached GPU assets
+  seatGroup.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry.userData = { ...(obj.geometry.userData ?? {}), sharedAsset: true };
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => {
+        if (m) m.userData = { ...(m.userData ?? {}), sharedAsset: true };
+      });
+    }
+  });
+
+  // Keep cache bounded (evict oldest Rally variants while keeping canonical GT3/Formula cached)
+  if (cachedSeatTemplates.size >= 24) {
+    const firstKey = cachedSeatTemplates.keys().next().value;
+    if (firstKey && !firstKey.includes(':canonical:')) {
+      cachedSeatTemplates.delete(firstKey);
+    }
+  }
+  cachedSeatTemplates.set(cacheKey, seatGroup);
+  return wrapRigidBucket(seatGroup.clone(true));
 }

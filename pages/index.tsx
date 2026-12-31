@@ -16,6 +16,7 @@ import { useStickyState, setFreezeStickyWrites } from '../utils/useStickyState';
 import { GameList } from '../src/games';
 import { parseShareUrl, syncQueryToConfig } from '../utils/shareUrl';
 import { Fov3DCanvas, Fov3DCanvasHandle } from '../components/Fov3D/Fov3DCanvas';
+import { syncFovMonitorToSavedRig } from '../components/RigDesigner/rigStorageSync';
 
 
 // ===== 画布和显示相关常量 =====
@@ -1009,6 +1010,36 @@ const Home: NextPage = () => {
   const [canvasCssWidth, setCanvasCssWidth] = useState(0);
   const [minPpdMode, setMinPpdMode] = useStickyState(false, "minPpdMode", urlConfig.minPpdMode);
   const [minPpd, setMinPpd] = useStickyState(DEFAULT_MIN_PPD, "minPpd", urlConfig.minPpd);
+
+  // Keep saved /rig-designer monitor config in sync with FOV calculator edits (debounced 220 ms; skipped on shared URLs)
+  useEffect(() => {
+    if (Object.keys(urlConfig).length > 0) return;
+    const timer = window.setTimeout(() => {
+      syncFovMonitorToSavedRig({
+        isTripleMonitor: Boolean(isTripleMonitor),
+        screenSize: Number(screenSize) || 32,
+        aspectRatioA: Number(aspectRatioA) || 16,
+        aspectRatioB: Number(aspectRatioB) || 9,
+        curvature: Number(curvature) || 0,
+        tripleMonitorAngle: Number(tripleMonitorAngle) || 60,
+        distanceToScreenCm: Number(distanceToScreen) || 70,
+        heightOffsetCm: Number(monitorHeightOffset) || 0,
+        applyTilt: Boolean(applyMonitorTilt),
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [
+    urlConfig,
+    isTripleMonitor,
+    screenSize,
+    aspectRatioA,
+    aspectRatioB,
+    curvature,
+    tripleMonitorAngle,
+    distanceToScreen,
+    monitorHeightOffset,
+    applyMonitorTilt,
+  ]);
 
   const [gameFovs, setGameFovs] = useState<Record<string, string | number>>(() => {
     const initialFovs: Record<string, string | number> = {
