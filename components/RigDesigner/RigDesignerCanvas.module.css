@@ -353,6 +353,86 @@
   z-index: 2;
 }
 
+.footprintPanel {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 286px;
+  max-width: calc(100% - 20px);
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  color: #1e293b;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.footprintHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.footprintValue {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.footprintSlider {
+  width: 100%;
+  height: 4px;
+  margin: 2px 0;
+  accent-color: #1677ff;
+  cursor: pointer;
+}
+
+.footprintPresetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.footprintPresetBtn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(248, 250, 252, 0.95);
+  color: #475569;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.footprintPresetBtn:hover {
+  border-color: rgba(22, 119, 255, 0.5);
+  color: #1677ff;
+}
+
+.footprintPresetBtnActive {
+  background: #1677ff;
+  border-color: #1677ff;
+  color: #ffffff;
+}
+
+.footprintPresetBtnActive:hover {
+  background: #0958d9;
+  border-color: #0958d9;
+  color: #ffffff;
+}
+
 @media (max-width: 640px) {
   .pillBtn {
     font-size: 11px;
@@ -361,5 +441,10 @@
 
   .hintBadge {
     display: none;
+  }
+
+  .footprintPanel {
+    width: 230px;
+    padding: 6px 8px;
   }
 }

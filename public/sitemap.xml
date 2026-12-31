@@ -3,7 +3,7 @@
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://fovcalc.xusf.xyz/</loc>
-    <lastmod>2026-12-30</lastmod>
+    <lastmod>2026-12-31</lastmod>
     <changefreq>monthly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://fovcalc.xusf.xyz/"/>
@@ -17,7 +17,7 @@
   </url>
   <url>
     <loc>https://fovcalc.xusf.xyz/guide</loc>
-    <lastmod>2026-12-30</lastmod>
+    <lastmod>2026-12-31</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://fovcalc.xusf.xyz/guide"/>
@@ -80,7 +80,7 @@
   </url>
   <url>
     <loc>https://fovcalc.xusf.xyz/zh/guide</loc>
-    <lastmod>2026-12-30</lastmod>
+    <lastmod>2026-12-31</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://fovcalc.xusf.xyz/guide"/>

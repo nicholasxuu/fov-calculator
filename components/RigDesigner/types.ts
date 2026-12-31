@@ -56,7 +56,11 @@ export interface SeatModuleConfig {
   /** Aluminum extrusion riser height (mm) used for longitudinal-riser or transverse-riser */
   riserHeightMm: SeatRiserHeightMm;
   /** Seat's own cushion / electric-lift base height above its mounting rails (mm) */
-  seatOwnHeightMm: number | null; // null = posture default (Rally 135 / GT3 45 / Formula 20)
+  seatOwnHeightMm: number | null; // null = posture default (Rally 155 / GT3 60 / Formula 25)
+  /** Backrest recline angle from vertical (deg). On GT3/Formula rigid buckets, tilts the WHOLE seat as one unit! */
+  seatBackReclineDeg: number | null;
+  /** Independent seat pan tilt delta (deg, Rally/street seat only; on GT3/Formula locked to whole-seat tilt) */
+  seatPanTiltDeg: number | null;
 }
 
 export type UprightMountPosition = 'top-flush' | 'side-outside';
@@ -90,6 +94,8 @@ export const DEFAULT_RIG_STRUCTURE_CONFIG: RigStructureConfig = {
     mountType: 'direct',
     riserHeightMm: 40,
     seatOwnHeightMm: null,
+    seatBackReclineDeg: null,
+    seatPanTiltDeg: null,
   },
   upright: {
     mountPosition: 'top-flush',
@@ -441,7 +447,11 @@ export interface SolvedRigGeometry {
   seatRiserProfileCode: string | null;
   seatCenterZMm: number;        // Seat base center along Z from rear
   seatOffsetZMm: number;
+  defaultBackReclineDeg: number;// Baseline posture backrest angle (Rally 11 / GT3 16 / Formula 35)
+  seatBackReclineDeg: number;   // Resolved backrest angle from vertical (deg)
   backReclineRad: number;
+  seatPanTiltDeg: number;       // Resolved seat pan tilt delta (deg; independent on Rally, coupled on GT3/Formula)
+  seatPanTiltRad: number;
   seatSubRailLengthMm: number;
   seatSubRailSpanXMm: number;
 
@@ -461,9 +471,11 @@ export interface SolvedRigGeometry {
   wheelRimCenterZMm: number;       // 320 mm steering wheel rim center Z
   adapterHeightMm: number;         // Tilt adapter vertical rise from flat crossbeam top to wheelbase baseplate
 
-  // Pedal uprights / L-plates & tilted pedal "口"-box / premade plate (mm)
+  // Pedal uprights / 4x L-plates & tilted pedal "口"-box / premade plate (mm)
   pedalUprightHeightMm: number;    // Support height above main rail top (0 - 340 mm)
   pedalOffsetZMm: number;          // Pedal deck center Z from rear
+  pedalPostZMm: [number, number];  // Solved [rearPostZMm, frontPostZMm] along main rail (auto-avoids wheel uprights!)
+  pedalRearPostAutoShiftedMm: number; // > 0 when rear pedal supports shifted forward to clear top-mounted wheel uprights
   pedalDeckYMm: number;            // Pedal heel deck center Y above floor
   pedalBoxDepthMm: number;         // Front-to-back depth of pedal "口" frame / plate (320 mm)
   pedalTiltDeg: number;
@@ -489,6 +501,8 @@ export interface SolvedRigGeometry {
     pedalTiltDeg: [number, number];
     seatRailHeightMm: [number, number];
     seatOffsetZMm: [number, number];
+    seatBackReclineDeg: [number, number];
+    seatPanTiltDeg: [number, number];
   };
 
   // Auto-recommended ergonomic baseline values for every part slider (shown as visual markers on sliders!)
@@ -505,6 +519,8 @@ export interface SolvedRigGeometry {
     pedalTiltDeg: number;
     seatRailHeightMm: number;
     seatOffsetZMm: number;
+    seatBackReclineDeg: number;
+    seatPanTiltDeg: number;
   };
 
   // Solved 3D anatomical mannequin joint coordinates (mm)

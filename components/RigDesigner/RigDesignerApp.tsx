@@ -11,6 +11,17 @@ import {
   RigDesignerCanvas,
   RigDesignerCanvasHandle,
 } from './RigDesignerCanvas';
+import { ErgonomicsGuideSection } from './ErgonomicsGuideSection';
+import {
+  RigExportState,
+  decodeBlueprintImage,
+  renderBlueprintCardJpg,
+} from './blueprintCodec';
+import {
+  loadSavedRigFromStorage,
+  readFovCalculatorMonitorDefaults,
+  saveRigStateAndSyncFov,
+} from './rigStorageSync';
 import { runRigFullInspection } from './inspector';
 import {
   estimateArmLengthCm,
@@ -55,81 +66,10 @@ export interface RigDesignerAppProps {
   standalone?: boolean;
 }
 
-const STORAGE_KEY = 'rigDesigner_state_v1';
-
-interface PersistedRigState {
-  profileSeries: ProfileSeriesId;
-  profileFinish: ProfileFinish;
-  driver: DriverAnthropometrics;
-  legManual: boolean;
-  armManual: boolean;
-  wheelbaseId: WheelbaseId;
-  pedalModelId: PedalModelId;
-  structure: RigStructureConfig;
-  overrides: RigPartOverrides;
-  monitor: RigMonitorConfig;
-}
+type PersistedRigState = RigExportState;
 
 const DEFAULT_HEIGHT_CM = 175;
 const DEFAULT_BELLY_CM = 4;
-
-function readFovCalculatorMonitorDefaults(): RigMonitorConfig {
-  if (typeof window === 'undefined') return { ...DEFAULT_RIG_MONITOR_CONFIG };
-  const readNum = (key: string, fallback: number): number => {
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (raw === null) return fallback;
-      const val = Number(JSON.parse(raw));
-      return Number.isFinite(val) ? val : fallback;
-    } catch {
-      return fallback;
-    }
-  };
-  const readBool = (key: string, fallback: boolean): boolean => {
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (raw === null) return fallback;
-      const val = JSON.parse(raw);
-      return typeof val === 'boolean' ? val : fallback;
-    } catch {
-      return fallback;
-    }
-  };
-
-  return {
-    visible: true,
-    isTripleMonitor: readBool('isTripleMonitor', DEFAULT_RIG_MONITOR_CONFIG.isTripleMonitor),
-    screenSize: Math.min(
-      65,
-      Math.max(24, Math.round(readNum('screenSize', DEFAULT_RIG_MONITOR_CONFIG.screenSize))),
-    ),
-    aspectRatioA: readNum('aspectRatioA', DEFAULT_RIG_MONITOR_CONFIG.aspectRatioA),
-    aspectRatioB: readNum('aspectRatioB', DEFAULT_RIG_MONITOR_CONFIG.aspectRatioB),
-    curvature: Math.max(0, readNum('curvature', DEFAULT_RIG_MONITOR_CONFIG.curvature)),
-    tripleMonitorAngle: Math.min(
-      80,
-      Math.max(
-        15,
-        Math.round(readNum('tripleMonitorAngle', DEFAULT_RIG_MONITOR_CONFIG.tripleMonitorAngle)),
-      ),
-    ),
-    distanceToScreenCm: Math.min(
-      120,
-      Math.max(
-        40,
-        Math.round(readNum('distanceToScreen', DEFAULT_RIG_MONITOR_CONFIG.distanceToScreenCm)),
-      ),
-    ),
-    heightOffsetCm: Math.min(
-      30,
-      Math.max(
-        -20,
-        Math.round(readNum('monitorHeightOffset', DEFAULT_RIG_MONITOR_CONFIG.heightOffsetCm)),
-      ),
-    ),
-    applyTilt: readBool('applyMonitorTilt', DEFAULT_RIG_MONITOR_CONFIG.applyTilt),
-  };
-}
 
 const DEFAULT_STATE: PersistedRigState = {
   profileSeries: '4080',
@@ -156,89 +96,12 @@ const DEFAULT_STATE: PersistedRigState = {
 
 function loadInitialState(): PersistedRigState {
   if (typeof window === 'undefined') return DEFAULT_STATE;
-  const fovMonitorDefaults = readFovCalculatorMonitorDefaults();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return {
-        ...DEFAULT_STATE,
-        monitor: fovMonitorDefaults,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<PersistedRigState>;
-    const validSeries: ProfileSeriesId =
-      parsed.profileSeries === '3090' || parsed.profileSeries === '4080'
-        ? parsed.profileSeries
-        : DEFAULT_STATE.profileSeries;
-    const validFinish: ProfileFinish =
-      parsed.profileFinish === 'black' || parsed.profileFinish === 'silver'
-        ? parsed.profileFinish
-        : DEFAULT_STATE.profileFinish;
-    const validWb: WheelbaseId = WHEELBASE_SPECS.some((w) => w.id === parsed.wheelbaseId)
-      ? (parsed.wheelbaseId as WheelbaseId)
-      : DEFAULT_WHEELBASE_ID;
-    const validPedal: PedalModelId =
-      parsed.pedalModelId && parsed.pedalModelId in PEDAL_MODEL_SPECS
-        ? (parsed.pedalModelId as PedalModelId)
-        : 'simagic-p2000';
-    const parsedDriver = parsed.driver ?? DEFAULT_STATE.driver;
-    const validPosture: RigPostureStyle =
-      parsedDriver.posture === 'rally' ||
-      parsedDriver.posture === 'gt3' ||
-      parsedDriver.posture === 'formula'
-        ? parsedDriver.posture
-        : 'gt3';
-    return {
-      profileSeries: validSeries,
-      profileFinish: validFinish,
-      driver: {
-        heightCm: Number(parsedDriver.heightCm) || DEFAULT_HEIGHT_CM,
-        legLengthCm:
-          Number(parsedDriver.legLengthCm) ||
-          estimateLegLengthCm(Number(parsedDriver.heightCm) || DEFAULT_HEIGHT_CM),
-        armLengthCm:
-          Number(parsedDriver.armLengthCm) ||
-          estimateArmLengthCm(Number(parsedDriver.heightCm) || DEFAULT_HEIGHT_CM),
-        bellyDepthCm:
-          typeof parsedDriver.bellyDepthCm === 'number' &&
-          Number.isFinite(parsedDriver.bellyDepthCm)
-            ? parsedDriver.bellyDepthCm
-            : DEFAULT_BELLY_CM,
-        posture: validPosture,
-      },
-      legManual: Boolean(parsed.legManual),
-      armManual: Boolean(parsed.armManual),
-      wheelbaseId: validWb,
-      pedalModelId: validPedal,
-      structure: {
-        seat: {
-          ...DEFAULT_RIG_STRUCTURE_CONFIG.seat,
-          ...(parsed.structure?.seat ?? {}),
-        },
-        upright: {
-          ...DEFAULT_RIG_STRUCTURE_CONFIG.upright,
-          ...(parsed.structure?.upright ?? {}),
-        },
-        pedal: {
-          ...DEFAULT_RIG_STRUCTURE_CONFIG.pedal,
-          ...(parsed.structure?.pedal ?? {}),
-        },
-      },
-      overrides: {
-        ...EMPTY_PART_OVERRIDES,
-        ...(parsed.overrides ?? {}),
-      },
-      monitor: {
-        ...fovMonitorDefaults,
-        ...(parsed.monitor ?? {}),
-      },
-    };
-  } catch {
-    return {
-      ...DEFAULT_STATE,
-      monitor: fovMonitorDefaults,
-    };
-  }
+  const saved = loadSavedRigFromStorage();
+  if (saved) return saved;
+  return {
+    ...DEFAULT_STATE,
+    monitor: readFovCalculatorMonitorDefaults(),
+  };
 }
 
 interface PartSliderRowProps {
@@ -390,7 +253,11 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
   const canvasRef = useRef<RigDesignerCanvasHandle>(null);
   const leftColumnRef = useRef<HTMLElement>(null);
   const inspectionCardRef = useRef<HTMLDivElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [state, setState] = useState<PersistedRigState>(() => loadInitialState());
+  const [exportingBlueprint, setExportingBlueprint] = useState(false);
+  const [importingBlueprint, setImportingBlueprint] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [motionSim, setMotionSim] = useState<RigMotionSim>({ ...DEFAULT_RIG_MOTION_SIM });
   const [inspectionIssues, setInspectionIssues] = useState<RigInspectionIssue[] | null>(null);
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
@@ -430,14 +297,18 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
   };
 
   const updateSeatStructure = (patch: Partial<RigStructureConfig['seat']>) => {
+    const affectsHeight =
+      'mountType' in patch || 'riserHeightMm' in patch || 'seatOwnHeightMm' in patch;
     setState((prev) => ({
       ...prev,
       structure: {
         ...prev.structure,
         seat: { ...prev.structure.seat, ...patch },
       },
-      // Clear manual seat height override so the new seat module stacking height takes immediate effect
-      overrides: { ...prev.overrides, seatRailHeightMm: null },
+      // Clear manual seat height override only when seat stacking height changes (keep it on tilt adjustments!)
+      overrides: affectsHeight
+        ? { ...prev.overrides, seatRailHeightMm: null }
+        : prev.overrides,
     }));
   };
 
@@ -515,13 +386,24 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
     Toast.show({ content: '已同步 FOV 计算器的显示器参数', position: 'top' });
   };
 
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+
+  // Debounce localStorage + FOV sync writes (220 ms) during rapid slider drags, with immediate flush on unmount
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage write errors
-    }
+    const timer = window.setTimeout(() => {
+      saveRigStateAndSyncFov(latestStateRef.current, true);
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [state]);
+
+  useEffect(() => {
+    return () => {
+      saveRigStateAndSyncFov(latestStateRef.current, true);
+    };
+  }, []);
 
   const design = useMemo(
     () =>
@@ -548,8 +430,16 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
   const manualOverrideCount = useMemo(
     () =>
       Object.values(state.overrides).filter((v) => v !== null).length +
-      (state.structure.seat.seatOwnHeightMm !== null ? 1 : 0),
-    [state.overrides, state.structure.seat.seatOwnHeightMm],
+      (state.structure.seat.seatOwnHeightMm !== null ? 1 : 0) +
+      (state.structure.seat.seatBackReclineDeg !== null ? 1 : 0) +
+      (state.driver.posture === 'rally' && state.structure.seat.seatPanTiltDeg !== null ? 1 : 0),
+    [
+      state.overrides,
+      state.driver.posture,
+      state.structure.seat.seatOwnHeightMm,
+      state.structure.seat.seatBackReclineDeg,
+      state.structure.seat.seatPanTiltDeg,
+    ],
   );
 
   const chassisManualCount =
@@ -559,7 +449,9 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
   const seatManualCount =
     (state.overrides.seatRailHeightMm !== null ? 1 : 0) +
     (state.overrides.seatOffsetZMm !== null ? 1 : 0) +
-    (state.structure.seat.seatOwnHeightMm !== null ? 1 : 0);
+    (state.structure.seat.seatOwnHeightMm !== null ? 1 : 0) +
+    (state.structure.seat.seatBackReclineDeg !== null ? 1 : 0) +
+    (state.driver.posture === 'rally' && state.structure.seat.seatPanTiltDeg !== null ? 1 : 0);
 
   const uprightManualCount =
     (state.overrides.wheelUprightHeightMm !== null ? 1 : 0) +
@@ -599,7 +491,12 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
       driver: { ...prev.driver, posture },
       structure: {
         ...prev.structure,
-        seat: { ...prev.structure.seat, seatOwnHeightMm: null },
+        seat: {
+          ...prev.structure.seat,
+          seatOwnHeightMm: null,
+          seatBackReclineDeg: null,
+          seatPanTiltDeg: null,
+        },
       },
       // Reset posture-dependent manual overrides so switching Rally/GT3/Formula snaps cleanly
       overrides: {
@@ -630,7 +527,12 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
       ...prev,
       structure: {
         ...prev.structure,
-        seat: { ...prev.structure.seat, seatOwnHeightMm: null },
+        seat: {
+          ...prev.structure.seat,
+          seatOwnHeightMm: null,
+          seatBackReclineDeg: null,
+          seatPanTiltDeg: null,
+        },
       },
       overrides: { ...EMPTY_PART_OVERRIDES },
     }));
@@ -652,7 +554,12 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
       ...prev,
       structure: {
         ...prev.structure,
-        seat: { ...prev.structure.seat, seatOwnHeightMm: null },
+        seat: {
+          ...prev.structure.seat,
+          seatOwnHeightMm: null,
+          seatBackReclineDeg: null,
+          seatPanTiltDeg: null,
+        },
       },
       overrides: {
         ...prev.overrides,
@@ -687,14 +594,85 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
     }));
   };
 
-  const handleExportImage = () => {
-    const dataUrl = canvasRef.current?.exportImage();
-    if (!dataUrl) return;
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `sim-rig-${design.profileSeries}-${design.posture}-${design.frameLengthMm}x${design.frameOuterWidthMm}.jpg`;
-    a.click();
+  const handleExportBlueprintJpg = async () => {
+    const rigSnapshotDataUrl = canvasRef.current?.exportImage();
+    if (!rigSnapshotDataUrl) return;
+    setExportingBlueprint(true);
+    try {
+      const { dataUrl } = await renderBlueprintCardJpg({
+        rigSnapshotDataUrl,
+        state,
+        design,
+        jpegQuality: 0.9,
+      });
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `sim-rig-blueprint-${design.profileSeries}-${design.posture}-${design.frameLengthMm}x${design.frameOuterWidthMm}.jpg`;
+      a.click();
+      Toast.show({
+        content: '✓ 已导出加密配置蓝图 JPG（含 3D 图、摘要与抗压缩二维码）',
+        position: 'top',
+      });
+    } catch (err) {
+      Toast.show({
+        content: err instanceof Error ? err.message : '导出配置图失败',
+        position: 'top',
+      });
+    } finally {
+      setExportingBlueprint(false);
+    }
   };
+
+  const handleImportImageFile = async (file: File | Blob) => {
+    setImportingBlueprint(true);
+    try {
+      const restored = await decodeBlueprintImage(file);
+      setState(restored);
+      setInspectionIssues(null);
+      setActiveIssueId(null);
+      Toast.show({
+        content: `✓ 已离线还原全部配置（${restored.profileSeries} 型材 · ${restored.driver.posture.toUpperCase()}）`,
+        position: 'top',
+      });
+    } catch (err) {
+      Toast.show({
+        content: err instanceof Error ? err.message : '导入配置图失败',
+        position: 'top',
+      });
+    } finally {
+      setImportingBlueprint(false);
+    }
+  };
+
+  const handleImportInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      void handleImportImageFile(file);
+    }
+  };
+
+  // Allow pasting a blueprint JPG directly from clipboard (e.g. copied from WeChat / Feishu)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            void handleImportImageFile(blob);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleCopyBom = async () => {
     const lines: string[] = [
@@ -771,7 +749,28 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
         : styles.metricOut;
 
   return (
-    <div className={styles.page}>
+    <div
+      className={styles.page}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          if (!isDragOver) setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        const file = e.dataTransfer?.files?.[0];
+        if (file && file.type.startsWith('image/')) {
+          void handleImportImageFile(file);
+        }
+      }}
+    >
       <Head>
         <title>模拟器铝型材支架设计工具 (3090 / 4080) - Sim Rig Designer</title>
         <meta
@@ -780,6 +779,26 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
         />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       </Head>
+
+      <input
+        ref={importInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleImportInputChange}
+      />
+
+      {isDragOver && (
+        <div
+          className={styles.dropOverlay}
+          onDragLeave={() => setIsDragOver(false)}
+        >
+          <div className={styles.dropOverlayBox}>
+            <strong>松开鼠标导入支架配置图</strong>
+            <span>纯前端离线解析图片中的加密二维码，自动还原全部参数</span>
+          </div>
+        </div>
+      )}
 
       {/* Top Navigation Header */}
       <header className={styles.header}>
@@ -796,7 +815,7 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
           <div className={styles.titleBlock}>
             <h1 className={styles.title}>模拟器铝型材支架设计工具</h1>
             <span className={styles.subtitle}>
-              标准 3090 / 4080 型材体系 · 平装横梁 + 可调倾角基座转接支架 · 人体参数驱动
+              标准 3090 / 4080 型材体系 · 平装横梁 + 可调倾角基座转接支架 · 支持加密配置图离线导出/导入
             </span>
           </div>
         </div>
@@ -809,8 +828,24 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
           <Button color="primary" size="small" onClick={handleRunInspection}>
             一键检查
           </Button>
-          <Button color="primary" fill="outline" size="small" onClick={handleExportImage}>
-            导出 3D 图
+          <Button
+            color="primary"
+            fill="outline"
+            size="small"
+            loading={exportingBlueprint}
+            onClick={() => void handleExportBlueprintJpg()}
+            aria-label="导出包含 3D 视图、配置摘要与加密二维码的 JPG 蓝图（抗压缩、可离线导入还原）"
+          >
+            导出配置图
+          </Button>
+          <Button
+            fill="outline"
+            size="small"
+            loading={importingBlueprint}
+            onClick={() => importInputRef.current?.click()}
+            aria-label="选择导出的配置蓝图 JPG（也支持直接拖拽或 Ctrl+V / Cmd+V 粘贴图片）"
+          >
+            导入配置图
           </Button>
         </div>
       </header>
@@ -852,7 +887,7 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
                   </strong>
                   <span className={styles.inspectionSub}>
                     {inspectionIssues.length === 0
-                      ? '已自动模拟显示器、±155° 转向、肚腩、大腿座椅挤压与全部踏板踩到底动作，全部安全。'
+                      ? '已自动模拟显示器、-360°~+360° 全行程转向（胸腹/肚腩/大腿）、大腿座椅挤压与全部踏板踩到底动作，全部安全。'
                       : '点击任意告警项，3D 视图将自动切到对应转向/踩踏姿势与观察视角'}
                   </span>
                 </div>
@@ -1176,7 +1211,7 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
               <strong className={styles.ergoVal}>{design.ergonomics.elbowAngleDeg}°</strong>
             </div>
             <div className={`${styles.ergoCard} ${badgeTone(design.ergonomics.ankleStatus)}`}>
-              <span className={styles.ergoLabel}>脚踝角 (推荐 82°–115°)</span>
+              <span className={styles.ergoLabel}>脚踝角 (推荐 90°–118°)</span>
               <strong className={styles.ergoVal}>{design.ergonomics.ankleAngleDeg}°</strong>
             </div>
             <div className={`${styles.ergoCard} ${badgeTone(design.ergonomics.kneeClearanceStatus)}`}>
@@ -1268,6 +1303,9 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
               </ul>
             </div>
           </div>
+
+          {/* Ergonomics Checks & Biomechanical Principles Reference */}
+          <ErgonomicsGuideSection />
         </section>
 
         {/* Right column: Modular Controls (Profile/Gear → Driver → Monitor → Chassis → Seat → Wheelbase → Pedal) */}
@@ -1669,8 +1707,36 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
                     checked={state.monitor.applyTilt}
                     onChange={(e) => updateMonitor({ applyTilt: e.target.checked })}
                   />
-                  <span>高度偏移时自动俯仰对准人眼</span>
+                  <span>
+                    高度偏移时自动俯仰对准人眼
+                    {state.monitor.heightOffsetCm !== 0 &&
+                      (() => {
+                        const deg =
+                          (Math.atan2(
+                            state.monitor.heightOffsetCm,
+                            Math.max(state.monitor.distanceToScreenCm, 10),
+                          ) *
+                            180) /
+                          Math.PI;
+                        return `（${deg > 0 ? '+' : ''}${deg.toFixed(1)}°）`;
+                      })()}
+                  </span>
                 </label>
+                {state.monitor.isTripleMonitor &&
+                  state.monitor.applyTilt &&
+                  state.monitor.heightOffsetCm !== 0 &&
+                  Math.abs(
+                    (Math.atan2(
+                      state.monitor.heightOffsetCm,
+                      Math.max(state.monitor.distanceToScreenCm, 10),
+                    ) *
+                      180) /
+                      Math.PI,
+                  ) > 6 && (
+                    <p className={styles.fieldNote} style={{ color: '#b45309' }}>
+                      ⚠ 三屏倾角超过 6° 时副屏外端下沉明显，建议取消物理倾斜并仅在游戏内调地平线。
+                    </p>
+                  )}
               </>
             )}
           </div>
@@ -1829,6 +1895,57 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
               onChange={(v) => setOverride('seatOffsetZMm', v)}
               onReset={() => setOverride('seatOffsetZMm', null)}
             />
+
+            {design.posture === 'rally' ? (
+              <>
+                <PartSliderRow
+                  label="椅背倾斜角（街车独立调节）"
+                  value={design.seatBackReclineDeg}
+                  unit="°"
+                  min={design.bounds.seatBackReclineDeg[0]}
+                  max={design.bounds.seatBackReclineDeg[1]}
+                  step={1}
+                  isManual={state.structure.seat.seatBackReclineDeg !== null}
+                  recommendedValue={design.recommended.seatBackReclineDeg}
+                  onChange={(v) => updateSeatStructure({ seatBackReclineDeg: v })}
+                  onReset={() => updateSeatStructure({ seatBackReclineDeg: null })}
+                />
+                <PartSliderRow
+                  label="椅垫倾角（街车独立调节）"
+                  value={design.seatPanTiltDeg}
+                  unit="°"
+                  min={design.bounds.seatPanTiltDeg[0]}
+                  max={design.bounds.seatPanTiltDeg[1]}
+                  step={1}
+                  isManual={state.structure.seat.seatPanTiltDeg !== null}
+                  recommendedValue={design.recommended.seatPanTiltDeg}
+                  onChange={(v) => updateSeatStructure({ seatPanTiltDeg: v })}
+                  onReset={() => updateSeatStructure({ seatPanTiltDeg: null })}
+                />
+              </>
+            ) : (
+              <>
+                <PartSliderRow
+                  label="桶椅整体倾角（椅背与椅垫联动）"
+                  value={design.seatBackReclineDeg}
+                  unit="°"
+                  min={design.bounds.seatBackReclineDeg[0]}
+                  max={design.bounds.seatBackReclineDeg[1]}
+                  step={1}
+                  isManual={state.structure.seat.seatBackReclineDeg !== null}
+                  recommendedValue={design.recommended.seatBackReclineDeg}
+                  onChange={(v) => updateSeatStructure({ seatBackReclineDeg: v })}
+                  onReset={() => updateSeatStructure({ seatBackReclineDeg: null })}
+                />
+                {design.seatPanTiltDeg !== 0 && (
+                  <p className={styles.fieldNote}>
+                    一体式桶椅整体倾斜，当前椅垫联动倾角：
+                    {design.seatPanTiltDeg > 0 ? '+' : ''}
+                    {design.seatPanTiltDeg}°（人头保持竖直平视前方）
+                  </p>
+                )}
+              </>
+            )}
           </div>
 
           {/* 6. Wheelbase Upright Module */}
@@ -2020,7 +2137,7 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
                 {(
                   [
                     ['four-posts', '4 根型材立柱', '底盘上方同宽'],
-                    ['l-brackets', 'L 型多孔金属板', '替代四柱 · 免算型材'],
+                    ['l-brackets', '4 块 L 型多孔板', '同四柱布局 · 免算型材'],
                   ] as [PedalSupportType, string, string][]
                 ).map(([id, title, sub]) => {
                   const active = state.structure.pedal.supportType === id;
@@ -2037,6 +2154,13 @@ export const RigDesignerApp: React.FC<RigDesignerAppProps> = ({
                   );
                 })}
               </div>
+              {design.pedalRearPostAutoShiftedMm > 0 && (
+                <p className={styles.fieldNote} style={{ color: '#0369a1' }}>
+                  已自适应避让门桥立柱：后侧 2{' '}
+                  {state.structure.pedal.supportType === 'l-brackets' ? '块 L 板' : '根踏板立柱'}
+                  已前移 +{design.pedalRearPostAutoShiftedMm} mm（锁于踏板托盘中段，零干涉）。
+                </p>
+              )}
             </div>
 
             <div className={styles.fieldGroup}>

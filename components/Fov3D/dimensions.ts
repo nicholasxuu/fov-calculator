@@ -352,7 +352,7 @@ export function buildSideDimensionsGroup(
   heightLabel.position.set(0, (topCenter.y + bottomCenter.y) / 2, calibZ - 0.14);
   group.add(heightLabel);
 
-  // 4. Monitor Height Offset & Recommended Tilt indicator when vertically shifted
+  // 4. Monitor Height Offset & Recommended / Applied Tilt indicator when vertically shifted
   if (params.monitorHeightOffset !== 0) {
     const offZ = -dims.distance + 0.045;
     addDashedSegment(
@@ -375,10 +375,71 @@ export function buildSideDimensionsGroup(
       0.85,
     );
 
+    // Draw eye-to-monitor-center sightline + angle arc, and vertical plumb + tilt arc when physically tilted
+    const actualTiltRad = Math.atan2(monitorCenterY - eyeHeight, Math.max(dims.distance, 0.1));
+    addDashedSegment(
+      group,
+      new THREE.Vector3(0, eyeHeight, 0),
+      new THREE.Vector3(0, monitorCenterY, -dims.distance),
+      amberHex,
+      0.025,
+      0.018,
+    );
+    if (Math.abs(actualTiltRad) > 0.008) {
+      const eyeArcR = Math.min(0.22, dims.distance * 0.36);
+      const segs = 16;
+      const eyeArcVerts: THREE.Vector3[] = [];
+      for (let i = 0; i < segs; i++) {
+        const a0 = (actualTiltRad * i) / segs;
+        const a1 = (actualTiltRad * (i + 1)) / segs;
+        eyeArcVerts.push(
+          new THREE.Vector3(0, eyeHeight + Math.sin(a0) * eyeArcR, -Math.cos(a0) * eyeArcR),
+          new THREE.Vector3(0, eyeHeight + Math.sin(a1) * eyeArcR, -Math.cos(a1) * eyeArcR),
+        );
+      }
+      addSolidSegments(group, eyeArcVerts, amberHex, 0.92);
+    }
+
+    if (params.applyMonitorTilt && Math.abs(actualTiltRad) > 0.008) {
+      const halfH = dims.height / 2;
+      // Vertical plumb line through monitor center so physical tilt angle is directly readable
+      addDashedSegment(
+        group,
+        new THREE.Vector3(0, monitorCenterY - halfH - 0.05, -dims.distance),
+        new THREE.Vector3(0, monitorCenterY + halfH + 0.05, -dims.distance),
+        0x64748b,
+        0.02,
+        0.016,
+      );
+      const tiltArcR = Math.min(halfH * 0.7, 0.16);
+      const segs = 14;
+      const tiltArcVerts: THREE.Vector3[] = [];
+      for (let i = 0; i < segs; i++) {
+        const a0 = (actualTiltRad * i) / segs;
+        const a1 = (actualTiltRad * (i + 1)) / segs;
+        tiltArcVerts.push(
+          new THREE.Vector3(
+            0,
+            monitorCenterY + Math.cos(a0) * tiltArcR,
+            -dims.distance + Math.sin(a0) * tiltArcR,
+          ),
+          new THREE.Vector3(
+            0,
+            monitorCenterY + Math.cos(a1) * tiltArcR,
+            -dims.distance + Math.sin(a1) * tiltArcR,
+          ),
+        );
+      }
+      addSolidSegments(group, tiltArcVerts, amberHex, 0.95);
+    }
+
     const signH = params.monitorHeightOffset > 0 ? '+' : '';
     const signT = params.recommendedTiltDeg > 0 ? '+' : '';
+    const tiltCaption = params.applyMonitorTilt
+      ? `${signH}${params.monitorHeightOffset}cm · 倾角 ${signT}${params.recommendedTiltDeg.toFixed(1)}°`
+      : `${signH}${params.monitorHeightOffset}cm · 建议 ${signT}${params.recommendedTiltDeg.toFixed(1)}°`;
     const offsetLabel = createDimensionLabelSprite(
-      `${signH}${params.monitorHeightOffset}cm · ${signT}${params.recommendedTiltDeg.toFixed(1)}°`,
+      tiltCaption,
       '#b45309',
       'rgba(217, 119, 6, 0.65)',
       0.032,

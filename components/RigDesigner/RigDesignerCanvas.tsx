@@ -8,6 +8,14 @@ import React, {
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  FloorFootprintState,
+  FootprintHullData,
+  buildSingleFloorFootprintOverlay,
+  computeFloorFootprintHull,
+  disposeFloorFootprintGroup,
+  evaluateFootprintAtAngle,
+} from '../Fov3D/footprint';
+import {
   GizmoDragDescriptor,
   GizmoTargetKey,
   MonitorGizmoContext,
@@ -202,6 +210,9 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
     const [cameraPreset, setCameraPreset] = useState<RigCameraPreset>('orbit');
     const [showDriver, setShowDriver] = useState<boolean>(true);
     const [showDimensions, setShowDimensions] = useState<boolean>(true);
+    const [showFootprint, setShowFootprint] = useState<boolean>(true);
+    const [footprintAngleDeg, setFootprintAngleDeg] = useState<number>(0);
+    const [footprintState, setFootprintState] = useState<FloorFootprintState | null>(null);
     const [selectedPart, setSelectedPart] = useState<SelectablePartId | null>(null);
     const [interference, setInterference] = useState<MonitorInterferenceReport>({
       hasCollision: false,
@@ -232,6 +243,11 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
     showDriverRef.current = showDriver;
     const showDimensionsRef = useRef(showDimensions);
     showDimensionsRef.current = showDimensions;
+    const showFootprintRef = useRef(showFootprint);
+    showFootprintRef.current = showFootprint;
+    const footprintAngleRef = useRef(footprintAngleDeg);
+    footprintAngleRef.current = footprintAngleDeg;
+    const footprintHullRef = useRef<FootprintHullData | null>(null);
 
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -243,11 +259,15 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
     const monitorSlotRef = useRef<THREE.Group | null>(null);
     const sideDimSlotRef = useRef<THREE.Group | null>(null);
     const topDimSlotRef = useRef<THREE.Group | null>(null);
+    const footprintSlotRef = useRef<THREE.Group | null>(null);
     const gizmoSlotRef = useRef<THREE.Group | null>(null);
     const warningMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
 
     const activeDragRef = useRef<ActiveGizmoDrag | null>(null);
     const hoveredGizmoKeyRef = useRef<GizmoTargetKey | null>(null);
+    const requestRenderRef = useRef<() => void>(() => {});
+    const lastRebuildTimeRef = useRef<number>(0);
+    const rebuildTimerRef = useRef<number | null>(null);
 
     const syncVisibility = () => {
       if (driverSlotRef.current) {
@@ -261,6 +281,11 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
         topDimSlotRef.current.visible =
           showDimensionsRef.current && cameraPresetRef.current === 'top';
       }
+      if (footprintSlotRef.current) {
+        footprintSlotRef.current.visible =
+          showFootprintRef.current && cameraPresetRef.current !== 'side';
+      }
+      requestRenderRef.current();
     };
 
     const applyCameraPreset = (preset: RigCameraPreset) => {
@@ -364,10 +389,12 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
         preserveDrawingBuffer: true,
         powerPreference: 'high-performance',
       });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.setSize(width, height, false);
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.06;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -387,7 +414,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
       const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
       keyLight.position.set(2.8, 4.6, 2.6);
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 0.5;
       keyLight.shadow.camera.far = 14;
       keyLight.shadow.camera.left = -3.2;
@@ -409,8 +436,9 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
       const monitorSlot = new THREE.Group();
       const sideDimSlot = new THREE.Group();
       const topDimSlot = new THREE.Group();
+      const footprintSlot = new THREE.Group();
       const gizmoSlot = new THREE.Group();
-      scene.add(rigSlot, driverSlot, monitorSlot, sideDimSlot, topDimSlot, gizmoSlot);
+      scene.add(rigSlot, driverSlot, monitorSlot, sideDimSlot, topDimSlot, footprintSlot, gizmoSlot);
 
       const warningMat = createInterferenceWarningMaterial();
       warningMatRef.current = warningMat;
@@ -420,6 +448,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
       monitorSlotRef.current = monitorSlot;
       sideDimSlotRef.current = sideDimSlot;
       topDimSlotRef.current = topDimSlot;
+      footprintSlotRef.current = footprintSlot;
       gizmoSlotRef.current = gizmoSlot;
 
       const camera = new THREE.PerspectiveCamera(44, width / height, 0.05, 40);
@@ -548,6 +577,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
             if (hoveredGizmoKeyRef.current !== hitDesc.overrideKey) {
               hoveredGizmoKeyRef.current = hitDesc.overrideKey;
               setGizmoHoverState(gizmoSlot, hitDesc.overrideKey);
+              requestRenderRef.current();
             }
             renderer.domElement.style.cursor = 'grab';
             return;
@@ -557,6 +587,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
         if (hoveredGizmoKeyRef.current !== null) {
           hoveredGizmoKeyRef.current = null;
           setGizmoHoverState(gizmoSlot, null);
+          requestRenderRef.current();
         }
 
         const pickTargets = [...rigSlot.children, ...monitorSlot.children];
@@ -611,6 +642,38 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
       dom.addEventListener('pointercancel', endDrag);
       window.addEventListener('keydown', onKeyDown);
 
+      let rafId = 0;
+      let dirty = true;
+      let dampingFrames = 0;
+
+      const renderFrame = () => {
+        rafId = 0;
+        const moved = controls.update();
+        if (moved) {
+          dampingFrames = 12;
+        }
+        renderer.render(scene, camera);
+        dirty = false;
+        if (moved || dampingFrames > 0) {
+          if (dampingFrames > 0) dampingFrames -= 1;
+          rafId = window.requestAnimationFrame(renderFrame);
+        }
+      };
+
+      const scheduleRender = () => {
+        dirty = true;
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(renderFrame);
+        }
+      };
+      requestRenderRef.current = scheduleRender;
+
+      const onControlsChange = () => {
+        dampingFrames = 12;
+        scheduleRender();
+      };
+      controls.addEventListener('change', onControlsChange);
+
       let resizeRaf = 0;
       let wasPortrait = width < height;
       const resizeObserver = new ResizeObserver((entries) => {
@@ -628,22 +691,23 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
             } else {
               camera.updateProjectionMatrix();
             }
+            scheduleRender();
           }
         });
       });
       resizeObserver.observe(container);
 
-      let rafId = 0;
-      const animate = () => {
-        rafId = window.requestAnimationFrame(animate);
-        controls.update();
-        renderer.render(scene, camera);
-      };
-      rafId = window.requestAnimationFrame(animate);
+      scheduleRender();
 
       return () => {
-        window.cancelAnimationFrame(rafId);
+        if (rafId) window.cancelAnimationFrame(rafId);
         if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+        if (rebuildTimerRef.current !== null) {
+          window.clearTimeout(rebuildTimerRef.current);
+          rebuildTimerRef.current = null;
+        }
+        controls.removeEventListener('change', onControlsChange);
+        requestRenderRef.current = () => {};
         dom.removeEventListener('pointerdown', onPointerDown, true);
         dom.removeEventListener('pointermove', onPointerMove);
         dom.removeEventListener('pointerup', endDrag);
@@ -656,6 +720,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
         disposeThreeGroup(monitorSlot);
         disposeThreeGroup(sideDimSlot);
         disposeThreeGroup(topDimSlot);
+        disposeFloorFootprintGroup(footprintSlot);
         disposeThreeGroup(gizmoSlot);
         disposeThreeGroup(envGroup);
         warningMat.dispose();
@@ -680,80 +745,129 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
     }, [monitorConfig.visible, selectedPart]);
 
     // Rebuild 3D rig, sculpted seat, driver mannequin, reference monitor(s), interference check & gizmo arrows
+    // Coalesced at ~22 Hz (45 ms) during rapid slider drags with immediate leading + trailing flush
+    // so sliders remain butter-smooth while 3D geometry updates cleanly.
     useEffect(() => {
-      const rigSlot = rigSlotRef.current;
-      const driverSlot = driverSlotRef.current;
-      const monitorSlot = monitorSlotRef.current;
-      const sideDimSlot = sideDimSlotRef.current;
-      const topDimSlot = topDimSlotRef.current;
-      const gizmoSlot = gizmoSlotRef.current;
-      const warningMat = warningMatRef.current;
-      if (
-        !rigSlot ||
-        !driverSlot ||
-        !monitorSlot ||
-        !sideDimSlot ||
-        !topDimSlot ||
-        !gizmoSlot ||
-        !warningMat
-      ) {
-        return;
-      }
+      const performRebuild = () => {
+        lastRebuildTimeRef.current = performance.now();
+        const rigSlot = rigSlotRef.current;
+        const driverSlot = driverSlotRef.current;
+        const monitorSlot = monitorSlotRef.current;
+        const sideDimSlot = sideDimSlotRef.current;
+        const topDimSlot = topDimSlotRef.current;
+        const footprintSlot = footprintSlotRef.current;
+        const gizmoSlot = gizmoSlotRef.current;
+        const warningMat = warningMatRef.current;
+        const renderer = rendererRef.current;
+        if (
+          !rigSlot ||
+          !driverSlot ||
+          !monitorSlot ||
+          !sideDimSlot ||
+          !topDimSlot ||
+          !footprintSlot ||
+          !gizmoSlot ||
+          !warningMat
+        ) {
+          return;
+        }
 
-      const keepWarning = new Set<THREE.Material>([warningMat]);
-      disposeThreeGroup(rigSlot, keepWarning);
-      disposeThreeGroup(driverSlot);
-      disposeThreeGroup(monitorSlot);
-      disposeThreeGroup(sideDimSlot);
-      disposeThreeGroup(topDimSlot);
-      disposeThreeGroup(gizmoSlot);
+        const keepWarning = new Set<THREE.Material>([warningMat]);
+        disposeThreeGroup(rigSlot, keepWarning);
+        disposeThreeGroup(driverSlot);
+        disposeThreeGroup(monitorSlot);
+        disposeThreeGroup(sideDimSlot);
+        disposeThreeGroup(topDimSlot);
+        disposeFloorFootprintGroup(footprintSlot);
+        disposeThreeGroup(gizmoSlot);
 
-      const built = buildParametricRigSceneParts(
-        design,
-        profileFinish,
-        selectedPart === 'monitor' ? null : selectedPart,
-      );
-      rigSlot.add(built.rigGroup);
-      driverSlot.add(built.driverGroup);
-      sideDimSlot.add(built.sideDimGroup);
-      topDimSlot.add(built.topDimGroup);
+        const built = buildParametricRigSceneParts(
+          design,
+          profileFinish,
+          selectedPart === 'monitor' ? null : selectedPart,
+        );
+        rigSlot.add(built.rigGroup);
+        driverSlot.add(built.driverGroup);
+        sideDimSlot.add(built.sideDimGroup);
+        topDimSlot.add(built.topDimGroup);
 
-      let monitorCtx: MonitorGizmoContext | null = null;
-      let report: MonitorInterferenceReport = {
-        hasCollision: false,
-        collidingZones: [],
-        collidingLabels: [],
-        collidingPanels: [],
-        minClearanceMm: null,
+        let monitorCtx: MonitorGizmoContext | null = null;
+        let report: MonitorInterferenceReport = {
+          hasCollision: false,
+          collidingZones: [],
+          collidingLabels: [],
+          collidingPanels: [],
+          minClearanceMm: null,
+        };
+
+        if (monitorConfig.visible) {
+          const builtMonitors = buildRigMonitorAssembly(design, monitorConfig);
+          monitorSlot.add(builtMonitors.group);
+          sideDimSlot.add(builtMonitors.sideDimGroup);
+          monitorCtx = {
+            centerWorld: builtMonitors.centerWorld,
+            chordWidthM: builtMonitors.dims.chordWidth,
+            heightM: builtMonitors.dims.height,
+          };
+          report = detectAndHighlightMonitorInterference(
+            rigSlot,
+            builtMonitors.panels,
+            warningMat,
+          );
+        }
+
+        setInterference(report);
+        onInterferenceChangeRef.current?.(report);
+
+        // Cache 2D XZ convex hull for instant live angle rotation (< 0.05 ms per slider tick)
+        const hullData = computeFloorFootprintHull(
+          monitorConfig.visible ? [rigSlot, monitorSlot] : [rigSlot],
+        );
+        footprintHullRef.current = hullData;
+        if (hullData) {
+          const nextState = evaluateFootprintAtAngle(hullData, footprintAngleRef.current);
+          setFootprintState(nextState);
+          footprintSlot.add(buildSingleFloorFootprintOverlay(nextState));
+        } else {
+          setFootprintState(null);
+        }
+
+        if (selectedPart) {
+          const gizmo = buildPartGizmoGroup(selectedPart, design, monitorCtx);
+          gizmoSlot.add(gizmo);
+          if (hoveredGizmoKeyRef.current) {
+            setGizmoHoverState(gizmoSlot, hoveredGizmoKeyRef.current);
+          }
+        }
+
+        if (renderer) {
+          renderer.shadowMap.needsUpdate = true;
+        }
+        syncVisibility();
       };
 
-      if (monitorConfig.visible) {
-        const builtMonitors = buildRigMonitorAssembly(design, monitorConfig);
-        monitorSlot.add(builtMonitors.group);
-        monitorCtx = {
-          centerWorld: builtMonitors.centerWorld,
-          chordWidthM: builtMonitors.dims.chordWidth,
-          heightM: builtMonitors.dims.height,
-        };
-        report = detectAndHighlightMonitorInterference(
-          rigSlot,
-          builtMonitors.panels,
-          warningMat,
-        );
+      const THROTTLE_MS = 45;
+      const elapsed = performance.now() - lastRebuildTimeRef.current;
+      if (rebuildTimerRef.current !== null) {
+        window.clearTimeout(rebuildTimerRef.current);
+        rebuildTimerRef.current = null;
       }
 
-      setInterference(report);
-      onInterferenceChangeRef.current?.(report);
+      if (elapsed >= THROTTLE_MS) {
+        performRebuild();
+      } else {
+        rebuildTimerRef.current = window.setTimeout(() => {
+          rebuildTimerRef.current = null;
+          performRebuild();
+        }, THROTTLE_MS - elapsed);
+      }
 
-      if (selectedPart) {
-        const gizmo = buildPartGizmoGroup(selectedPart, design, monitorCtx);
-        gizmoSlot.add(gizmo);
-        if (hoveredGizmoKeyRef.current) {
-          setGizmoHoverState(gizmoSlot, hoveredGizmoKeyRef.current);
+      return () => {
+        if (rebuildTimerRef.current !== null) {
+          window.clearTimeout(rebuildTimerRef.current);
+          rebuildTimerRef.current = null;
         }
-      }
-
-      syncVisibility();
+      };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [design, profileFinish, monitorConfig, selectedPart]);
 
@@ -771,7 +885,19 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
     useEffect(() => {
       syncVisibility();
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [showDriver, showDimensions]);
+    }, [showDriver, showDimensions, showFootprint]);
+
+    // Live-rotate floor footprint box using cached 2D hull (zero 3D rig rebuild!)
+    useEffect(() => {
+      const footprintSlot = footprintSlotRef.current;
+      const hullData = footprintHullRef.current;
+      if (!footprintSlot || !hullData) return;
+      disposeFloorFootprintGroup(footprintSlot);
+      const nextState = evaluateFootprintAtAngle(hullData, footprintAngleDeg);
+      setFootprintState(nextState);
+      footprintSlot.add(buildSingleFloorFootprintOverlay(nextState));
+      requestRenderRef.current();
+    }, [footprintAngleDeg]);
 
     const { ergonomics } = design;
     const statusClass = (s: 'optimal' | 'warning' | 'out') =>
@@ -867,7 +993,7 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
           </div>
         </div>
 
-        {/* Top-right toggles: monitor, dimensions, driver model, anodized silver/black finish */}
+        {/* Top-right toggles: monitor, footprint, dimensions, driver model, anodized silver/black finish */}
         <div className={styles.topRightBar}>
           <button
             type="button"
@@ -876,6 +1002,14 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
             title="显示或隐藏参考显示器（用于检测支架与基座干涉）"
           >
             {monitorConfig.isTripleMonitor ? '三屏参考' : '单屏参考'}
+          </button>
+          <button
+            type="button"
+            className={`${styles.pillBtn}${showFootprint ? ` ${styles.pillBtnActive}` : ''}`}
+            onClick={() => setShowFootprint((v) => !v)}
+            title="在地面展示正放与最优斜放的矩形占地空间规划（含支架与显示器）"
+          >
+            占地面积
           </button>
           <button
             type="button"
@@ -1013,7 +1147,81 @@ export const RigDesignerCanvas = forwardRef<RigDesignerCanvasHandle, RigDesigner
           </div>
         </div>
 
-        <div className={styles.hintBadge}>点击零件选中并拖动箭头调整 · 空白处拖动旋转</div>
+        {/* Bottom-right: Live rotatable Floor Footprint panel OR default drag hint */}
+        {showFootprint && footprintState && cameraPreset !== 'side' ? (
+          <div
+            className={styles.footprintPanel}
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            <div className={styles.footprintHeader}>
+              <span>占地旋转 · {footprintAngleDeg}°</span>
+              <span
+                className={styles.footprintValue}
+                style={{
+                  color:
+                    footprintAngleDeg === 0 || footprintAngleDeg === 90
+                      ? '#1d4ed8'
+                      : footprintState.savingVsStraightPct >= 0.5
+                        ? '#047857'
+                        : '#b45309',
+                }}
+              >
+                {Math.round(footprintState.current.widthM * 100)}×
+                {Math.round(footprintState.current.depthM * 100)}cm ·{' '}
+                {footprintState.current.areaSqM.toFixed(2)}㎡
+                {footprintAngleDeg > 0 &&
+                  footprintAngleDeg < 90 &&
+                  Math.abs(Math.round(footprintState.savingVsStraightPct)) > 0 &&
+                  (footprintState.savingVsStraightPct >= 0.5
+                    ? ` (省${Math.round(footprintState.savingVsStraightPct)}%)`
+                    : ` (+${Math.abs(Math.round(footprintState.savingVsStraightPct))}%)`)}
+              </span>
+            </div>
+            <input
+              type="range"
+              className={styles.footprintSlider}
+              min={0}
+              max={90}
+              step={1}
+              value={footprintAngleDeg}
+              aria-label="占地矩形旋转角度"
+              onChange={(e) => setFootprintAngleDeg(Number(e.target.value))}
+            />
+            <div className={styles.footprintPresetRow}>
+              <button
+                type="button"
+                className={`${styles.footprintPresetBtn}${footprintAngleDeg === 0 ? ` ${styles.footprintPresetBtnActive}` : ''}`}
+                onClick={() => setFootprintAngleDeg(0)}
+              >
+                0° 正放
+              </button>
+              <button
+                type="button"
+                className={`${styles.footprintPresetBtn}${footprintAngleDeg === 45 ? ` ${styles.footprintPresetBtnActive}` : ''}`}
+                onClick={() => setFootprintAngleDeg(45)}
+              >
+                45°
+              </button>
+              <button
+                type="button"
+                className={`${styles.footprintPresetBtn}${
+                  footprintAngleDeg === Math.round(footprintState.optimal.angleDeg)
+                    ? ` ${styles.footprintPresetBtnActive}`
+                    : ''
+                }`}
+                onClick={() =>
+                  setFootprintAngleDeg(Math.round(footprintState.optimal.angleDeg))
+                }
+              >
+                最小 {Math.round(footprintState.optimal.angleDeg)}° (
+                {footprintState.optimal.areaSqM.toFixed(2)}㎡)
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.hintBadge}>点击零件选中并拖动箭头调整 · 空白处拖动旋转</div>
+        )}
       </div>
     );
   },

@@ -655,26 +655,32 @@ export function buildParametricRigSceneParts(
     }
   }
 
-  // === Smooth High-Poly Sculpted Racing Seat (Carbon Shell + Pillowed Alcantara Cushions) ===
-  const sculptedSeat = buildSculptedRacingSeat(design.posture, design.backReclineRad);
+  // === Smooth Sculpted Racing Seat (Independent Rally pan/back vs Rigid Whole-Bucket GT3/Formula) ===
+  const sculptedSeat = buildSculptedRacingSeat(
+    design.posture,
+    design.backReclineRad,
+    design.seatPanTiltRad,
+    (design.defaultBackReclineDeg * Math.PI) / 180,
+  );
   sculptedSeat.position.set(0, seatBaseYM, seatCenterZM);
   seatPartGroup.add(sculptedSeat);
 
-  // === 5. Modular Pedal Assembly (4 Posts vs Multi-Hole L-Plates × "口" Profile Box vs Premade Plate) ===
+  // === 5. Modular Pedal Assembly (4 Aluminum Posts vs 4 Multi-Hole L-Plates × "口" Profile Box vs Premade Plate) ===
   const pedalCenterZM = toWorldZ(design.pedalOffsetZMm);
   const pedalDeckYM = design.pedalDeckYMm * MM;
   const pedalRiserHM = design.pedalUprightHeightMm * MM;
   const pedalBoxDepthM = design.pedalBoxDepthMm * MM;
+  const pedalPostWorldZs = design.pedalPostZMm.map((zMm) => toWorldZ(zMm));
+  const tanPedalTilt = Math.tan(design.pedalTiltRad);
 
   if (design.structure.pedal.supportType === 'four-posts') {
     if (pedalRiserHM > 0.005) {
-      // 4 vertical aluminum posts flush on top of left & right main rails (same width as chassis)
+      // 4 vertical aluminum posts flush on top of left & right main rails (auto-shifted forward to clear wheel uprights!)
       for (const side of [-1, 1]) {
-        for (const pzOff of [-0.115, 0.115]) {
-          const postH = Math.max(
-            pedalDeckYM - pzOff * Math.sin(design.pedalTiltRad) - railTopYM + 0.025,
-            0.04,
-          );
+        for (const postZM of pedalPostWorldZs) {
+          const localZRelPedal = postZM - pedalCenterZM;
+          const trayYAtPost = pedalDeckYM - localZRelPedal * tanPedalTilt;
+          const postH = Math.max(trayYAtPost - railTopYM + 0.025, 0.04);
           addProfileBar(
             pedalPartGroup,
             subW,
@@ -682,7 +688,7 @@ export function buildParametricRigSceneParts(
             subW,
             side * railCenterXM,
             railTopYM + postH / 2,
-            pedalCenterZM + pzOff,
+            postZM,
             aluMat,
             endCapMat,
             'y',
@@ -691,43 +697,62 @@ export function buildParametricRigSceneParts(
       }
     }
   } else {
-    // 1 pair of heavy multi-hole L-shaped steel side plates replacing the 4 aluminum posts!
-    const plateH = Math.max(pedalDeckYM - railTopYM + 0.085, 0.12);
+    // 4 individual multi-hole L-shaped steel brackets at the EXACT same 4 support positions as the 4 aluminum posts!
+    // (No aluminum profile counted in BOM; rear pair also auto-shifts forward to clear wheel gantry uprights!)
+    const lBracketDepthM = 0.046;
+    const plateThickM = 0.007;
     for (const side of [-1, 1]) {
-      // Vertical multi-hole side cheek plate
-      const vPlate = new THREE.Mesh(
-        new THREE.BoxGeometry(0.008, plateH, pedalBoxDepthM + 0.04),
-        bracketSteelMat,
-      );
-      vPlate.position.set(
-        side * (innerWM / 2 + 0.004),
-        railTopYM + plateH / 2,
-        pedalCenterZM,
-      );
-      vPlate.castShadow = true;
-      pedalPartGroup.add(vPlate);
+      for (const postZM of pedalPostWorldZs) {
+        const localZRelPedal = postZM - pedalCenterZM;
+        const trayYAtPost = pedalDeckYM - localZRelPedal * tanPedalTilt;
+        const plateH = Math.max(trayYAtPost - railTopYM + 0.04, 0.068);
 
-      // Horizontal bottom L-flange bolted onto main rail top
-      const hFlange = new THREE.Mesh(
-        new THREE.BoxGeometry(railW * 0.92, 0.008, pedalBoxDepthM + 0.04),
-        bracketSteelMat,
-      );
-      hFlange.position.set(side * railCenterXM, railTopYM + 0.004, pedalCenterZM);
-      pedalPartGroup.add(hFlange);
+        // Vertical multi-hole steel upright leg flush against inner side of main rail / pedal tray
+        const vPlate = new THREE.Mesh(
+          new THREE.BoxGeometry(plateThickM, plateH, lBracketDepthM),
+          bracketSteelMat,
+        );
+        vPlate.position.set(
+          side * (innerWM / 2 + plateThickM / 2),
+          railTopYM + plateH / 2,
+          postZM,
+        );
+        vPlate.castShadow = true;
+        pedalPartGroup.add(vPlate);
 
-      // Visible multi-row adjustment bolt holes along the L-plate!
-      const rows = Math.min(5, Math.max(2, Math.floor(plateH / 0.045)));
-      for (let r = 0; r < rows; r++) {
-        const hy = railTopYM + 0.032 + r * 0.04;
-        if (hy > railTopYM + plateH - 0.02) break;
-        for (const bz of [-0.11, -0.035, 0.035, 0.11]) {
-          const holeBolt = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.0045, 0.0045, 0.011, 8),
+        // Horizontal bottom L-flange bolted directly onto main rail top
+        const hFlange = new THREE.Mesh(
+          new THREE.BoxGeometry(railW * 0.92, plateThickM, lBracketDepthM),
+          bracketSteelMat,
+        );
+        hFlange.position.set(side * railCenterXM, railTopYM + plateThickM / 2, postZM);
+        hFlange.castShadow = true;
+        pedalPartGroup.add(hFlange);
+
+        // Two T-nut bolts securing bottom L-flange into the main rail top slot
+        for (const bz of [-0.013, 0.013]) {
+          const baseBolt = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.004, 0.004, 0.005, 8),
             boltChromeMat,
           );
-          holeBolt.rotation.z = Math.PI / 2;
-          holeBolt.position.set(side * (innerWM / 2 + 0.004), hy, pedalCenterZM + bz);
-          pedalPartGroup.add(holeBolt);
+          baseBolt.position.set(side * railCenterXM, railTopYM + plateThickM + 0.002, postZM + bz);
+          pedalPartGroup.add(baseBolt);
+        }
+
+        // Multi-row vertical height-adjustment holes/bolts on each individual L-bracket
+        const rows = Math.min(7, Math.max(2, Math.floor((plateH - 0.028) / 0.028)));
+        for (let r = 0; r < rows; r++) {
+          const hy = railTopYM + 0.026 + r * 0.028;
+          if (hy > railTopYM + plateH - 0.014) break;
+          for (const bz of [-0.011, 0.011]) {
+            const holeBolt = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.0038, 0.0038, plateThickM + 0.004, 8),
+              boltChromeMat,
+            );
+            holeBolt.rotation.z = Math.PI / 2;
+            holeBolt.position.set(side * (innerWM / 2 + plateThickM / 2), hy, postZM + bz);
+            pedalPartGroup.add(holeBolt);
+          }
         }
       }
     }
@@ -1215,10 +1240,13 @@ export function disposeThreeGroup(
   const mats = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   const addMat = (m: THREE.Material | undefined | null) => {
-    if (!m || (keepMaterials && keepMaterials.has(m))) return;
+    if (!m || m.userData?.sharedAsset || (keepMaterials && keepMaterials.has(m))) return;
     mats.add(m);
     if ('map' in m && (m as THREE.MeshStandardMaterial).map) {
-      textures.add((m as THREE.MeshStandardMaterial).map!);
+      const tex = (m as THREE.MeshStandardMaterial).map!;
+      if (!tex.userData?.sharedAsset) {
+        textures.add(tex);
+      }
     }
   };
   while (group.children.length > 0) {
@@ -1232,7 +1260,9 @@ export function disposeThreeGroup(
         obj instanceof THREE.Line ||
         obj instanceof THREE.LineSegments
       ) {
-        obj.geometry.dispose();
+        if (!obj.geometry.userData?.sharedAsset) {
+          obj.geometry.dispose();
+        }
         const list = Array.isArray(obj.material) ? obj.material : [obj.material];
         list.forEach(addMat);
         if (obj.userData?.origMaterial) {

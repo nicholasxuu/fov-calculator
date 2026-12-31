@@ -69,8 +69,12 @@ export function runRigFullInspection(params: {
     });
   }
 
-  // 2. Steering Sweep (-160°..+160°) for Arm-to-Belly Collision & Unreachable Rim
-  const steerAngles = [0, 90, -90, 115, -115, 135, -135, 155, -155];
+  // 2. Dense Full-Range Steering Sweep (-360°..+360° every 5°) for Arm-to-Body (Belly/Chest/Thigh)
+  //    Collision & Unreachable Rim so NO steering angle on the slider can ever slip through!
+  const steerAngles: number[] = [];
+  for (let deg = -360; deg <= 360; deg += 5) {
+    steerAngles.push(deg);
+  }
   let worstBellyClearance = Infinity;
   let worstBellyAngle = 90;
   let worstReachMargin = Infinity;
@@ -125,8 +129,8 @@ export function runRigFullInspection(params: {
       id: 'steering-belly',
       severity: 'error',
       category: '手臂干涉',
-      title: `方向盘${dirLabel}时手臂与肚腩/躯干碰撞（净空 ${worstBellyClearance} mm）`,
-      detail: '方向盘偏近或肚腩空间不足，建议将立柱前后位置适当往前移或微抬横梁',
+      title: `方向盘${dirLabel}时手臂与身体/肚腩/大腿干涉（净空 ${worstBellyClearance} mm）`,
+      detail: '该转角下手臂会擦撞躯干、肚腩或大腿，建议将方向盘立柱往前移或适当抬高平横梁',
       cameraPreset: 'orbit',
       focusTarget: 'steering-belly',
       motionSim: {

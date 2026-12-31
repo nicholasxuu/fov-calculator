@@ -169,49 +169,123 @@ function solveTwoBoneIK3D(
 }
 
 /**
- * Signed clearance (mm) between an arm segment (elbow->wrist + lower upper-arm)
- * and the driver's torso/belly ellipsoid (negative = arm penetrates belly/torso).
+ * Signed clearance (mm) between an arm (forearm elbow->wrist + lower/mid upper-arm)
+ * and the driver's full body collision envelope:
+ *   1. Rotated belly/abdomen ellipsoid (matches bellyMesh.rotation.x = backReclineRad)
+ *   2. Upper torso / chest elliptical cylinder along hip->shoulder (t in 0.15..0.85)
+ *   3. Left & right thighs (hip->knee) against the forearm/hand when wheel is too low
+ * Negative value = arm visibly penetrates body/belly/chest/thigh.
  */
-function computeArmToBellyClearanceMm(
+function computeArmToBodyClearanceMm(
   shoulder: Vec3Mm,
   elbow: Vec3Mm,
   wrist: Vec3Mm,
+  hipCenter: Vec3Mm,
+  shoulderCenter: Vec3Mm,
+  backReclineRad: number,
   bellyCenter: Vec3Mm,
   bellyRadii: Vec3Mm,
-  armRadiusMm = 34,
+  leftHip: Vec3Mm,
+  leftKnee: Vec3Mm,
+  rightHip: Vec3Mm,
+  rightKnee: Vec3Mm,
 ): number {
   let minClearance = Infinity;
+  const cosR = Math.cos(backReclineRad);
+  const sinR = Math.sin(backReclineRad);
 
-  const evalPoint = (px: number, py: number, pz: number) => {
-    const rx = bellyRadii.x + armRadiusMm;
-    const ry = bellyRadii.y + armRadiusMm;
-    const rz = bellyRadii.z + armRadiusMm;
-    const nx = (px - bellyCenter.x) / Math.max(rx, 1);
-    const ny = (py - bellyCenter.y) / Math.max(ry, 1);
-    const nz = (pz - bellyCenter.z) / Math.max(rz, 1);
-    const normDist = Math.hypot(nx, ny, nz);
-    const approxR = (rx + ry + rz) / 3;
-    const clearance = (normDist - 1) * approxR;
-    if (clearance < minClearance) {
-      minClearance = clearance;
+  // Torso axis from hipCenter -> shoulderCenter
+  const torsoDx = shoulderCenter.x - hipCenter.x;
+  const torsoDy = shoulderCenter.y - hipCenter.y;
+  const torsoDz = shoulderCenter.z - hipCenter.z;
+  const torsoLenSq = Math.max(torsoDx * torsoDx + torsoDy * torsoDy + torsoDz * torsoDz, 1);
+
+  const evalTorsoAndBelly = (px: number, py: number, pz: number, armR: number) => {
+    // 1. Rotated belly ellipsoid (rotate relative vector into belly-local frame)
+    const bx = px - bellyCenter.x;
+    const by = py - bellyCenter.y;
+    const bz = pz - bellyCenter.z;
+    const localBy = by * cosR - bz * sinR;
+    const localBz = by * sinR + bz * cosR;
+
+    const rx = bellyRadii.x + armR;
+    const ry = bellyRadii.y + armR;
+    const rz = bellyRadii.z + armR;
+    const normBelly = Math.hypot(bx / Math.max(rx, 1), localBy / Math.max(ry, 1), localBz / Math.max(rz, 1));
+    const bellyClear = (normBelly - 1) * ((rx + ry + rz) / 3);
+    if (bellyClear < minClearance) {
+      minClearance = bellyClear;
+    }
+
+    // 2. Upper torso / chest elliptical cross-section along hipCenter -> shoulderCenter
+    const tTorso =
+      ((px - hipCenter.x) * torsoDx +
+        (py - hipCenter.y) * torsoDy +
+        (pz - hipCenter.z) * torsoDz) /
+      torsoLenSq;
+    if (tTorso >= 0.12 && tTorso <= 0.84) {
+      const cx = hipCenter.x + torsoDx * tTorso;
+      const cy = hipCenter.y + torsoDy * tTorso;
+      const cz = hipCenter.z + torsoDz * tTorso;
+      const dtx = px - cx;
+      const dty = py - cy;
+      const dtz = pz - cz;
+      // Forward normal to reclined torso axis in YZ plane is (0, sinR, cosR)
+      const forwardDist = dty * sinR + dtz * cosR;
+      const baseR = 112 + 16 * tTorso;
+      const chestRx = baseR * 1.12 + armR;
+      const chestRz = baseR * 0.72 + armR;
+      const normChest = Math.hypot(dtx / chestRx, forwardDist / chestRz);
+      const chestClear = (normChest - 1) * ((chestRx + chestRz) * 0.5);
+      if (chestClear < minClearance) {
+        minClearance = chestClear;
+      }
     }
   };
 
-  for (let i = 0; i <= 10; i++) {
-    const t = i / 10;
-    evalPoint(
-      elbow.x + (wrist.x - elbow.x) * t,
-      elbow.y + (wrist.y - elbow.y) * t,
-      elbow.z + (wrist.z - elbow.z) * t,
-    );
+  const evalThigh = (
+    px: number,
+    py: number,
+    pz: number,
+    armR: number,
+    hPt: Vec3Mm,
+    kPt: Vec3Mm,
+  ) => {
+    const vx = kPt.x - hPt.x;
+    const vy = kPt.y - hPt.y;
+    const vz = kPt.z - hPt.z;
+    const lenSq = Math.max(vx * vx + vy * vy + vz * vz, 1);
+    const t = clamp(((px - hPt.x) * vx + (py - hPt.y) * vy + (pz - hPt.z) * vz) / lenSq, 0.22, 0.98);
+    const cx = hPt.x + vx * t;
+    const cy = hPt.y + vy * t;
+    const cz = hPt.z + vz * t;
+    const dist = Math.hypot(px - cx, py - cy, pz - cz);
+    const thighR = 64 - 12 * t;
+    const clear = dist - (thighR + armR);
+    if (clear < minClearance) {
+      minClearance = clear;
+    }
+  };
+
+  // Sample forearm (elbow -> wrist): checks belly, chest, AND thighs!
+  for (let i = 0; i <= 12; i++) {
+    const t = i / 12;
+    const px = elbow.x + (wrist.x - elbow.x) * t;
+    const py = elbow.y + (wrist.y - elbow.y) * t;
+    const pz = elbow.z + (wrist.z - elbow.z) * t;
+    const foreR = 32 - 4 * t;
+    evalTorsoAndBelly(px, py, pz, foreR);
+    evalThigh(px, py, pz, foreR, leftHip, leftKnee);
+    evalThigh(px, py, pz, foreR, rightHip, rightKnee);
   }
-  for (let i = 6; i <= 10; i++) {
+
+  // Sample lower & mid upper-arm (shoulder -> elbow, t >= 0.45): checks belly & chest
+  for (let i = 5; i <= 10; i++) {
     const t = i / 10;
-    evalPoint(
-      shoulder.x + (elbow.x - shoulder.x) * t,
-      shoulder.y + (elbow.y - shoulder.y) * t,
-      shoulder.z + (elbow.z - shoulder.z) * t,
-    );
+    const px = shoulder.x + (elbow.x - shoulder.x) * t;
+    const py = shoulder.y + (elbow.y - shoulder.y) * t;
+    const pz = shoulder.z + (elbow.z - shoulder.z) * t;
+    evalTorsoAndBelly(px, py, pz, 35);
   }
 
   return Math.round(minClearance);
@@ -395,7 +469,32 @@ export function solveRigDesign(
     5,
   );
 
-  const backReclineRad = pDef.reclineDeg * DEG2RAD;
+  const seatBackReclineBounds: [number, number] =
+    posture === 'formula' ? [22, 50] : posture === 'rally' ? [5, 38] : [6, 34];
+  const seatPanTiltBounds: [number, number] = [-6, 18];
+
+  const defaultBackReclineDeg = pDef.reclineDeg;
+  const seatBackReclineDeg = Math.round(
+    clamp(
+      structure.seat.seatBackReclineDeg ?? defaultBackReclineDeg,
+      seatBackReclineBounds[0],
+      seatBackReclineBounds[1],
+    ),
+  );
+  // Rally/street seats allow independent pan tilt; GT3 & Formula rigid buckets tilt as ONE piece!
+  const seatPanTiltDeg =
+    posture === 'rally'
+      ? Math.round(
+          clamp(
+            structure.seat.seatPanTiltDeg ?? 0,
+            seatPanTiltBounds[0],
+            seatPanTiltBounds[1],
+          ),
+        )
+      : seatBackReclineDeg - defaultBackReclineDeg;
+
+  const backReclineRad = seatBackReclineDeg * DEG2RAD;
+  const seatPanTiltRad = seatPanTiltDeg * DEG2RAD;
   // Positioned so seat rear aligns cleanly over the flush rear crossbeam of the "日" frame
   const baseSeatCenterZ = posture === 'formula' ? 320 : 250;
   const seatCenterZMm = baseSeatCenterZ + seatOffsetZMm;
@@ -414,11 +513,13 @@ export function solveRigDesign(
     z: hip.z - torsoLen * Math.sin(backReclineRad),
   };
 
-  // Head remains upright/level looking forward (+Z)
+  // Head ALWAYS remains strictly upright / level looking forward (+Z), never lying back with the seat!
+  // As backrest reclines further, natural cervical flexion keeps the upright head balanced above the chest.
+  const neckForwardMm = clamp(10 + Math.sin(backReclineRad) * 68, 10, 62);
   const headCenter: Vec3Mm = {
     x: 0,
-    y: shoulder.y + neckToEye,
-    z: shoulder.z + (posture === 'formula' ? 45 : 15),
+    y: shoulder.y + neckToEye * (1 - 0.08 * Math.sin(backReclineRad)),
+    z: shoulder.z + neckForwardMm,
   };
   const eye: Vec3Mm = {
     x: 0,
@@ -930,13 +1031,21 @@ export function solveRigDesign(
   const rightLegAnkleDeg = calcAnkleAngle3D(rightKnee, rightAnkle, rightFootTip);
 
   // Thigh-to-Seat-Front-Cushion Interference Check:
-  // Matches exact front thigh lip + 22 mm pillowed cushion top surface in seatBuilder.ts for each posture!
-  const seatPanProfile =
+  // Matches exact front thigh lip + 22 mm pillowed cushion top surface in seatBuilder.ts,
+  // including real vertical shift from seat pan tilt (Rally) or whole-bucket tilt (GT3/Formula)!
+  const basePanProfile =
     posture === 'formula'
       ? { midZOff: 240, midTopYOff: 132, frontZOff: 430, frontTopYOff: 238 }
       : posture === 'rally'
         ? { midZOff: 110, midTopYOff: 74, frontZOff: 260, frontTopYOff: 88 }
         : { midZOff: 115, midTopYOff: 84, frontZOff: 270, frontTopYOff: 134 };
+  const sinPan = Math.sin(seatPanTiltRad);
+  const seatPanProfile = {
+    midZOff: basePanProfile.midZOff,
+    midTopYOff: basePanProfile.midTopYOff + (basePanProfile.midZOff + 40) * sinPan,
+    frontZOff: basePanProfile.frontZOff,
+    frontTopYOff: basePanProfile.frontTopYOff + (basePanProfile.frontZOff + 40) * sinPan,
+  };
 
   const MAX_THIGH_SEAT_DEFORMATION_MM = 24; // Max comfortable thigh muscle + seat foam compression
   const computeThighSeatCompressionMm = (hipPt: Vec3Mm, kneePt: Vec3Mm): number => {
@@ -1125,19 +1234,33 @@ export function solveRigDesign(
     const lIK = solveTwoBoneIK3D(lShoulder, lWrist, upperArmLen, forearmLen, lPole);
     const rIK = solveTwoBoneIK3D(rShoulder, rWrist, upperArmLen, forearmLen, rPole);
 
-    const lClear = computeArmToBellyClearanceMm(
+    const lClear = computeArmToBodyClearanceMm(
       lShoulder,
       lIK.mid,
       lWrist,
+      hip,
+      shoulder,
+      backReclineRad,
       bellyCenter,
       bellyRadiiMm,
+      leftHip,
+      leftKnee,
+      rightHip,
+      rightKnee,
     );
-    const rClear = computeArmToBellyClearanceMm(
+    const rClear = computeArmToBodyClearanceMm(
       rShoulder,
       rIK.mid,
       rWrist,
+      hip,
+      shoulder,
+      backReclineRad,
       bellyCenter,
       bellyRadiiMm,
+      leftHip,
+      leftKnee,
+      rightHip,
+      rightKnee,
     );
 
     return { lWrist, rWrist, lIK, rIK, lClear, rClear };
@@ -1164,12 +1287,8 @@ export function solveRigDesign(
   const leftArmColliding = activeArms.lClear < 0;
   const rightArmColliding = activeArms.rClear < 0;
   const activeBodyClearance = Math.min(activeArms.lClear, activeArms.rClear);
-  const steer90BodyClearance = Math.min(steer90Arms.lClear, steer90Arms.rClear);
-  const armBodyClearanceMm =
-    Math.abs(steerAngleDeg) >= 30
-      ? activeBodyClearance
-      : Math.min(activeBodyClearance, steer90BodyClearance);
-  const armBodyInterference = leftArmColliding || rightArmColliding || armBodyClearanceMm < 0;
+  const armBodyClearanceMm = activeBodyClearance;
+  const armBodyInterference = leftArmColliding || rightArmColliding;
 
   const topHandElbowDeg = Math.round(
     steerAngleDeg >= 0 ? activeArms.lIK.interiorAngleDeg : activeArms.rIK.interiorAngleDeg,
@@ -1232,7 +1351,7 @@ export function solveRigDesign(
     ankleStatus: anyAnkleAcute
       ? 'out'
       : classifyRange(activeAnkleDeg, 90, 118, 90, 130),
-    backReclineDeg: pDef.reclineDeg,
+    backReclineDeg: seatBackReclineDeg,
     kneeClearanceMm,
     kneeClearanceStatus:
       kneeClearanceMm >= 40 ? ('optimal' as const) : kneeClearanceMm >= 5 ? ('warning' as const) : ('out' as const),
@@ -1307,9 +1426,56 @@ export function solveRigDesign(
   const seatSubRailLengthMm = 480;
   const seatSubRailSpanXMm = Math.min(frameInnerWidthMm - 30, 390);
 
-  // 8d. Pedal Module Dimensions ("口"-box frame vs premade plate; 4 posts vs L-brackets)
+  // 8d. Pedal Module Dimensions ("口"-box frame vs premade plate; 4 posts vs 4 L-brackets)
   const pedalBoxDepthMm = 320;
   const pedalBoxSideBarLenMm = Math.max(pedalBoxDepthMm - profile.subProfile.widthMm * 2, 160);
+  const pedalSupportDepthZMm =
+    structure.pedal.supportType === 'l-brackets' ? 46 : profile.subProfile.widthMm;
+  const nominalPedalRearPostZMm = pedalOffsetZMm - 115;
+  const nominalPedalFrontPostZMm = pedalOffsetZMm + 115;
+  const maxPedalFrontPostZMm = Math.min(
+    pedalOffsetZMm + pedalBoxDepthMm * 0.5 - pedalSupportDepthZMm * 0.5 - 6,
+    frameLengthMm - railW - pedalSupportDepthZMm * 0.5 - 4,
+  );
+  const minPedalRearPostZMm =
+    pedalOffsetZMm - pedalBoxDepthMm * 0.5 + pedalSupportDepthZMm * 0.5 + 6;
+
+  let pedalFrontPostZMm = Math.min(nominalPedalFrontPostZMm, maxPedalFrontPostZMm);
+  let pedalRearPostZMm = Math.max(nominalPedalRearPostZMm, minPedalRearPostZMm);
+
+  // Adaptive anti-interference: when wheelbase gantry uprights sit on top of the main rails
+  // (top-flush), proactively shift the rear pedal posts / L-brackets forward (toward the
+  // middle of the pedal tray) so they never collide with the gantry upright or its fasteners!
+  if (!isSideMountUpright) {
+    const uprightFastenerOverhangMm =
+      structure.upright.topFastener === 'sandwich-plate' ? 45 : 58;
+    const wheelUprightFrontClearZMm =
+      wheelUprightZMm + profile.upright.heightMm * 0.5 + uprightFastenerOverhangMm;
+    const minSafeRearPostZMm = Math.ceil(
+      wheelUprightFrontClearZMm + 12 + pedalSupportDepthZMm * 0.5,
+    );
+    if (minSafeRearPostZMm > pedalRearPostZMm) {
+      const desiredMinSpanMm = pedalSupportDepthZMm + 50;
+      if (pedalFrontPostZMm - minSafeRearPostZMm < desiredMinSpanMm) {
+        pedalFrontPostZMm = Math.min(
+          maxPedalFrontPostZMm,
+          Math.max(pedalFrontPostZMm, minSafeRearPostZMm + desiredMinSpanMm),
+        );
+      }
+      pedalRearPostZMm = Math.min(
+        minSafeRearPostZMm,
+        pedalFrontPostZMm - pedalSupportDepthZMm - 20,
+      );
+    }
+  }
+  const pedalPostZMm: [number, number] = [
+    Math.round(pedalRearPostZMm),
+    Math.round(pedalFrontPostZMm),
+  ];
+  const pedalRearPostAutoShiftedMm = Math.max(
+    0,
+    Math.round(pedalRearPostZMm - nominalPedalRearPostZMm),
+  );
 
   const rawProfileParts: {
     id: string;
@@ -1385,7 +1551,10 @@ export function solveRigDesign(
     rawProfileParts.push({
       id: 'pedal-uprights',
       module: 'pedal',
-      role: '踏板支撑立柱 (底盘上方四柱同宽)',
+      role:
+        pedalRearPostAutoShiftedMm > 0
+          ? `踏板支撑立柱 (四柱同宽 · 后柱已自动前移 +${pedalRearPostAutoShiftedMm}mm 避让门桥)`
+          : '踏板支撑立柱 (底盘上方四柱同宽)',
       section: profile.subProfile,
       lengthMm: roundToStep(pedalUprightHeightMm + 25, 5),
       qty: 4,
@@ -1507,11 +1676,15 @@ export function solveRigDesign(
       ? [
           {
             slot: 'pedal-l-brackets' as const,
-            name: '踏板 L 型多孔金属侧板（替代四根立柱）',
-            spec: '多排高度/倾角调节孔，直接锁于左右主纵梁',
-            qty: 1,
-            unit: '对',
-            extensibleNote: '非型材定制件',
+            name: '踏板 L 型多孔金属立板（4 块，同四柱布局）',
+            spec: `左右各前后 2 块共 4 块 · 多排高度/倾角调节孔${
+              pedalRearPostAutoShiftedMm > 0
+                ? `（后板已自动前移 +${pedalRearPostAutoShiftedMm} mm 避让门桥）`
+                : ''
+            }`,
+            qty: 4,
+            unit: '块',
+            extensibleNote: '非型材定制件 · 免算型材',
           },
         ]
       : []),
@@ -1580,7 +1753,11 @@ export function solveRigDesign(
     seatRiserProfileCode: seatRiserSection ? seatRiserSection.code : null,
     seatCenterZMm,
     seatOffsetZMm,
+    defaultBackReclineDeg,
+    seatBackReclineDeg,
     backReclineRad,
+    seatPanTiltDeg,
+    seatPanTiltRad,
     seatSubRailLengthMm,
     seatSubRailSpanXMm,
 
@@ -1601,6 +1778,8 @@ export function solveRigDesign(
 
     pedalUprightHeightMm,
     pedalOffsetZMm,
+    pedalPostZMm,
+    pedalRearPostAutoShiftedMm,
     pedalDeckYMm,
     pedalBoxDepthMm,
     pedalTiltDeg,
@@ -1621,6 +1800,8 @@ export function solveRigDesign(
       pedalTiltDeg: pedalTiltBounds,
       seatRailHeightMm: seatHeightBounds,
       seatOffsetZMm: seatOffsetBounds,
+      seatBackReclineDeg: seatBackReclineBounds,
+      seatPanTiltDeg: seatPanTiltBounds,
     },
 
     recommended: {
@@ -1636,6 +1817,8 @@ export function solveRigDesign(
       pedalTiltDeg: autoPedalTiltDeg,
       seatRailHeightMm: autoSeatCushionYMm,
       seatOffsetZMm: 0,
+      seatBackReclineDeg: defaultBackReclineDeg,
+      seatPanTiltDeg: 0,
     },
 
     joints: {

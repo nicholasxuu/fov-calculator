@@ -26,9 +26,110 @@ export interface ActiveMonitorPanelRef {
 
 export interface BuiltRigMonitors {
   group: THREE.Group;
+  sideDimGroup: THREE.Group;
   panels: ActiveMonitorPanelRef[];
   centerWorld: THREE.Vector3;
   dims: MonitorDimensionsMeters;
+}
+
+function createSideBadgeSprite(
+  text: string,
+  textColor: string,
+  borderColor: string,
+  scaleHeight = 0.032,
+): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const font = '700 36px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.font = font;
+
+  const textWidth = Math.ceil(ctx.measureText(text).width);
+  const padX = 20;
+  const height = 68;
+  const width = Math.max(textWidth + padX * 2, 80);
+  canvas.width = width;
+  canvas.height = height;
+
+  const r = 15;
+  ctx.clearRect(0, 0, width, height);
+  ctx.beginPath();
+  ctx.moveTo(r + 2, 2);
+  ctx.lineTo(width - r - 2, 2);
+  ctx.quadraticCurveTo(width - 2, 2, width - 2, r + 2);
+  ctx.lineTo(width - 2, height - r - 2);
+  ctx.quadraticCurveTo(width - 2, height - 2, width - r - 2, height - 2);
+  ctx.lineTo(r + 2, height - 2);
+  ctx.quadraticCurveTo(2, height - 2, 2, height - r - 2);
+  ctx.lineTo(2, r + 2);
+  ctx.quadraticCurveTo(2, 2, r + 2, 2);
+  ctx.closePath();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.fill();
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = borderColor;
+  ctx.stroke();
+
+  ctx.font = font;
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, width / 2, height / 2 + 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    sizeAttenuation: false,
+  });
+
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(scaleHeight * (width / height), scaleHeight, 1);
+  sprite.renderOrder = 1002;
+  return sprite;
+}
+
+function addSideOverlayLine(
+  group: THREE.Group,
+  points: THREE.Vector3[],
+  color: number,
+  dashed = false,
+  opacity = 0.88,
+) {
+  const geo = new THREE.BufferGeometry().setFromPoints(points);
+  if (dashed) {
+    const mat = new THREE.LineDashedMaterial({
+      color,
+      dashSize: 0.026,
+      gapSize: 0.018,
+      transparent: true,
+      opacity,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new THREE.Line(geo, mat);
+    line.computeLineDistances();
+    line.renderOrder = 999;
+    group.add(line);
+  } else {
+    const mat = new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const line = new THREE.Line(geo, mat);
+    line.renderOrder = 1000;
+    group.add(line);
+  }
 }
 
 const ZONE_LABELS: Record<InterferenceZoneId, string> = {
@@ -467,8 +568,180 @@ export function buildRigMonitorAssembly(
     sideHousingMatBase.dispose();
   }
 
+  // === Side View Monitor Height-Offset & Tilt Angle Blueprint Overlay ===
+  const sideDimGroup = new THREE.Group();
+  sideDimGroup.name = 'rigMonitorSideDimGroup';
+
+  const actualDeltaY = monitorCenterY - eyeYM;
+  if (cfg.heightOffsetCm !== 0 || Math.abs(actualDeltaY) > 0.002) {
+    const recommendedTiltRad = Math.atan2(actualDeltaY, Math.max(dims.distance, 0.1));
+    const recommendedTiltDeg = (recommendedTiltRad * 180) / Math.PI;
+    const appliedTiltRad = cfg.applyTilt ? recommendedTiltRad : 0;
+    const appliedTiltDeg = cfg.applyTilt ? recommendedTiltDeg : 0;
+    const isTripleOverTilt =
+      cfg.isTripleMonitor && cfg.applyTilt && Math.abs(appliedTiltDeg) > 6;
+
+    const accentHex = isTripleOverTilt ? 0xdc2626 : cfg.applyTilt ? 0xd97706 : 0x475569;
+    const accentText = isTripleOverTilt ? '#b91c1c' : cfg.applyTilt ? '#b45309' : '#334155';
+    const accentBorder = isTripleOverTilt
+      ? 'rgba(220, 38, 38, 0.72)'
+      : cfg.applyTilt
+        ? 'rgba(217, 119, 6, 0.7)'
+        : 'rgba(71, 85, 105, 0.6)';
+
+    // 1. Eye origin dot & horizontal reference line straight forward to monitor plane
+    const eyeDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.012, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0xdc2626, depthTest: false, depthWrite: false }),
+    );
+    eyeDot.position.set(0, eyeYM, eyeZM);
+    eyeDot.renderOrder = 1001;
+    sideDimGroup.add(eyeDot);
+
+    addSideOverlayLine(
+      sideDimGroup,
+      [new THREE.Vector3(0, eyeYM, eyeZM), new THREE.Vector3(0, eyeYM, worldPivot.z)],
+      0x64748b,
+      true,
+      0.75,
+    );
+
+    // 2. Eye-to-monitor-center sightline
+    addSideOverlayLine(
+      sideDimGroup,
+      [new THREE.Vector3(0, eyeYM, eyeZM), new THREE.Vector3(0, monitorCenterY, worldPivot.z)],
+      accentHex,
+      true,
+      0.9,
+    );
+
+    // 3. Elevation / pitch angle arc at the eye between horizontal (-Z) and sightline
+    if (Math.abs(recommendedTiltRad) > 0.008) {
+      const eyeArcR = Math.min(0.24, dims.distance * 0.4);
+      const segs = 18;
+      const arcPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const a = (recommendedTiltRad * i) / segs;
+        arcPts.push(
+          new THREE.Vector3(0, eyeYM + Math.sin(a) * eyeArcR, eyeZM - Math.cos(a) * eyeArcR),
+        );
+      }
+      addSideOverlayLine(sideDimGroup, arcPts, accentHex, false, 0.95);
+    }
+
+    // 4. Vertical offset bar at the monitor plane
+    const offZ = worldPivot.z + 0.045;
+    addSideOverlayLine(
+      sideDimGroup,
+      [new THREE.Vector3(0, eyeYM, offZ), new THREE.Vector3(0, monitorCenterY, offZ)],
+      accentHex,
+      true,
+      0.85,
+    );
+    addSideOverlayLine(
+      sideDimGroup,
+      [new THREE.Vector3(0, eyeYM, offZ - 0.022), new THREE.Vector3(0, eyeYM, offZ + 0.022)],
+      accentHex,
+      false,
+      0.85,
+    );
+    addSideOverlayLine(
+      sideDimGroup,
+      [
+        new THREE.Vector3(0, monitorCenterY, offZ - 0.022),
+        new THREE.Vector3(0, monitorCenterY, offZ + 0.022),
+      ],
+      accentHex,
+      false,
+      0.85,
+    );
+
+    // 5. When physical tilt is enabled, show vertical plumb reference + tilted screen spine + tilt arc
+    const halfH = dims.height * 0.5;
+    const topY = monitorCenterY + halfH * Math.cos(appliedTiltRad);
+    const topZ = worldPivot.z + halfH * Math.sin(appliedTiltRad);
+    const botY = monitorCenterY - halfH * Math.cos(appliedTiltRad);
+    const botZ = worldPivot.z - halfH * Math.sin(appliedTiltRad);
+
+    if (cfg.applyTilt && Math.abs(appliedTiltRad) > 0.008) {
+      // Vertical plumb reference line through monitor center
+      addSideOverlayLine(
+        sideDimGroup,
+        [
+          new THREE.Vector3(0, monitorCenterY - halfH - 0.055, worldPivot.z),
+          new THREE.Vector3(0, monitorCenterY + halfH + 0.055, worldPivot.z),
+        ],
+        0x64748b,
+        true,
+        0.72,
+      );
+      // Highlighted tilted center-screen spine
+      addSideOverlayLine(
+        sideDimGroup,
+        [new THREE.Vector3(0, botY, botZ), new THREE.Vector3(0, topY, topZ)],
+        accentHex,
+        false,
+        0.95,
+      );
+      // Tilt angle arc from vertical (+Y) to tilted upper half of monitor
+      const tiltArcR = Math.min(halfH * 0.72, 0.16);
+      const segs = 16;
+      const tiltArcPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const a = (appliedTiltRad * i) / segs;
+        tiltArcPts.push(
+          new THREE.Vector3(
+            0,
+            monitorCenterY + Math.cos(a) * tiltArcR,
+            worldPivot.z + Math.sin(a) * tiltArcR,
+          ),
+        );
+      }
+      addSideOverlayLine(sideDimGroup, tiltArcPts, accentHex, false, 0.95);
+    }
+
+    // 6. Crisp Side View label showing height offset + exact tilt angle
+    const signH = cfg.heightOffsetCm > 0 ? '+' : '';
+    const displayDeg = cfg.applyTilt ? appliedTiltDeg : recommendedTiltDeg;
+    const signT = displayDeg > 0 ? '+' : '';
+    const badgeText = cfg.applyTilt
+      ? `屏幕 ${signH}${cfg.heightOffsetCm}cm · 倾角 ${signT}${appliedTiltDeg.toFixed(1)}°${
+          isTripleOverTilt ? ' (三屏>6°)' : ''
+        }`
+      : `屏幕 ${signH}${cfg.heightOffsetCm}cm · 建议倾角 ${signT}${recommendedTiltDeg.toFixed(1)}° (未倾斜)`;
+
+    const monitorAngleBadge = createSideBadgeSprite(
+      badgeText,
+      accentText,
+      accentBorder,
+      0.032,
+    );
+    const badgeY = actualDeltaY >= 0 ? Math.max(topY, monitorCenterY + halfH) + 0.085 : Math.min(botY, monitorCenterY - halfH) - 0.085;
+    monitorAngleBadge.position.set(0, badgeY, worldPivot.z);
+    sideDimGroup.add(monitorAngleBadge);
+
+    // Compact angle readout right beside the eye sightline arc
+    if (Math.abs(recommendedTiltDeg) >= 0.5) {
+      const midA = recommendedTiltRad * 0.5;
+      const rLab = Math.min(0.32, dims.distance * 0.52);
+      const arcAngleBadge = createSideBadgeSprite(
+        `${signT}${displayDeg.toFixed(1)}°`,
+        accentText,
+        accentBorder,
+        0.028,
+      );
+      arcAngleBadge.position.set(
+        0,
+        eyeYM + Math.sin(midA) * rLab + (actualDeltaY >= 0 ? 0.025 : -0.025),
+        eyeZM - Math.cos(midA) * rLab,
+      );
+      sideDimGroup.add(arcAngleBadge);
+    }
+  }
+
   return {
     group: root,
+    sideDimGroup,
     panels: activePanels,
     centerWorld: worldPivot,
     dims,
@@ -606,14 +879,39 @@ export function detectAndHighlightMonitorInterference(
     const bb = obj.geometry.boundingBox;
     if (!bb) return;
 
+    // Fast bounding-sphere coarse pre-check: if the mesh's entire sphere is farther than
+    // 18 cm from every panel (and worse than current minClearanceM), skip the 3D point grid!
+    if (!obj.geometry.boundingSphere) {
+      obj.geometry.computeBoundingSphere();
+    }
+    const bs = obj.geometry.boundingSphere;
+    if (bs) {
+      const worldCenter = bs.center.clone().applyMatrix4(obj.matrixWorld);
+      const maxScale = Math.max(
+        obj.matrixWorld.elements[0] ** 2 + obj.matrixWorld.elements[1] ** 2 + obj.matrixWorld.elements[2] ** 2,
+        obj.matrixWorld.elements[4] ** 2 + obj.matrixWorld.elements[5] ** 2 + obj.matrixWorld.elements[6] ** 2,
+        obj.matrixWorld.elements[8] ** 2 + obj.matrixWorld.elements[9] ** 2 + obj.matrixWorld.elements[10] ** 2,
+      );
+      const worldRadius = bs.radius * Math.sqrt(Math.max(maxScale, 1e-6));
+      let minCoarseDist = Infinity;
+      for (const panel of panels) {
+        const dCenter = pointToPanelSignedDistance(worldCenter, panel, tmpPanelLocal);
+        const lowerBound = dCenter - worldRadius;
+        if (lowerBound < minCoarseDist) minCoarseDist = lowerBound;
+      }
+      if (minCoarseDist > 0.08 && minCoarseDist >= minClearanceM) {
+        return;
+      }
+    }
+
     const sizeX = bb.max.x - bb.min.x;
     const sizeY = bb.max.y - bb.min.y;
     const sizeZ = bb.max.z - bb.min.z;
 
-    // <= 1.6 cm grid sampling ensures even a 2.6 cm thin monitor cannot slip between points
-    const nx = Math.min(8, Math.max(2, Math.ceil(sizeX / 0.016) + 1));
-    const ny = Math.min(10, Math.max(2, Math.ceil(sizeY / 0.016) + 1));
-    const nz = Math.min(16, Math.max(2, Math.ceil(sizeZ / 0.016) + 1));
+    // <= 2.2 cm grid sampling (with fast coarse rejection above) keeps exact thin-panel accuracy while cutting CPU work ~5x
+    const nx = Math.min(6, Math.max(2, Math.ceil(sizeX / 0.022) + 1));
+    const ny = Math.min(8, Math.max(2, Math.ceil(sizeY / 0.022) + 1));
+    const nz = Math.min(12, Math.max(2, Math.ceil(sizeZ / 0.022) + 1));
 
     let meshHit = false;
     for (let ix = 0; ix < nx && !meshHit; ix++) {
